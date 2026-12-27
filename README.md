@@ -47,10 +47,16 @@ cmake --build build --target FNA3D --parallel 4
 ## Render regression testing
 
 Build with `-DCELESTERENDER_REPLAY=ON` to record graphics commands and reference
-frames, then replay them without launching Celeste. The verifier reports the
-first different frame, can write pixel differences and returns a nonzero exit
-code on regressions. See [capture, replay and CTest](docs/REPLAY.md) for a
-Windows 1A example and the cross-platform native capture protocol.
+frames, then replay them without launching Celeste. Add `--passes` to capture
+intermediate color outputs, including HDR lighting and offscreen alpha. The
+verifier reports the first different pass, attachment, pixel and channel,
+even if the final frame matches. The default frame-only format still works.
+
+- [Capture, replay and CTest](docs/REPLAY.md) — commands and diagnostics.
+- [Pass boundaries and validation](docs/PASS-REPLAY.md) — what is recorded
+  today, and how to extend it to compute and isolated replay.
+- [GPU extension proposal](docs/GPU-API.md) — requirements from CelesteGI
+  and CelesteRec, ownership, synchronization and fallbacks.
 
 ## Source pins
 
@@ -67,8 +73,8 @@ Windows 1A example and the cross-platform native capture protocol.
 
 ## Next milestone
 
-Keep Vulkan work on FNA3D's device. Establish an explicit point between game
-passes for recording compute commands, defining texture layout transitions
-and resource lifetimes before adding GI. The long-term goal is to expose the
-completed frame to [CelesteRec](https://github.com/zball-bz/CelesteRec) without
-redrawing the HUD or relying on a custom Everest build.
+Run one GI reduction on FNA3D's Vulkan device, record the dispatch and
+compare every output level with the existing graphics pass. The encoder
+front end in [CelesteRec](https://github.com/zball-bz/CelesteRec) additionally
+needs storage buffers and asynchronous readback independent of Present.
+The compute extension is not implemented yet.

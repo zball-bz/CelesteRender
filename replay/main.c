@@ -1,5 +1,7 @@
 #include "replay.h"
 #include "FNA3D_Image.h"
+#include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -99,33 +101,12 @@ int CR_CheckFrame(CR_Replay *run, FNA3D_Device *device, SDL_Window *window)
     return 1;
 }
 
-/* Validate the complete stream before feeding it to the pinned FNA3D decoder. */
-static SDL_RWops *open_commands(CR_Replay *run)
+static SDL_RWops *open_verified(const char *directory, const char *name, unsigned long long bytes, Uint32 checksum)
 {
-    char text[192];
-    unsigned long long bytes;
-    Uint32 checksum;
-    SDL_RWops *manifest = CR_Open(run->input, "manifest.txt", "rb");
-    if (!manifest) {
-        fprintf(stderr, "Missing manifest.txt: invalid or unfinished capture\n");
-        return NULL;
-    }
-    size_t len = SDL_RWread(manifest, text, 1, sizeof(text) - 1);
-    SDL_RWclose(manifest);
-    text[len] = 0;
-    if (sscanf(text, CR_MANIFEST, &run->first, &run->count, &bytes, &checksum) != 4 ||
-        !run->count || run->first > UINT32_MAX - run->count || !bytes) {
-        fprintf(stderr, "Invalid or unsupported trace manifest\n");
-        return NULL;
-    }
-    if (run->single && run->frame >= run->count) {
-        fprintf(stderr, "Frame %u is outside [0, %u)\n", run->frame, run->count);
-        return NULL;
-    }
-    SDL_RWops *ops = CR_Open(run->input, "commands.bin", "rb");
+    SDL_RWops *ops = CR_Open(directory, name, "rb");
     if (!ops || (Uint64) SDL_RWsize(ops) != bytes) {
         if (ops) SDL_RWclose(ops);
-        fprintf(stderr, "Missing or truncated commands.bin (expected %llu bytes)\n", bytes);
+        fprintf(stderr, "Missing or truncated %s (expected %llu bytes)\n", name, bytes);
         return NULL;
     }
     Uint32 crc = 0;
@@ -137,18 +118,72 @@ static SDL_RWops *open_commands(CR_Replay *run)
         bytes -= n;
     }
     if (bytes || crc != checksum || SDL_RWseek(ops, 0, RW_SEEK_SET) != 0) {
-        fprintf(stderr, "Command stream failed integrity check\n");
+        fprintf(stderr, "%s failed integrity check\n", name);
         SDL_RWclose(ops);
         return NULL;
     }
     return ops;
 }
 
+/* Validate both streams before feeding any commands to the FNA3D decoder. */
+static SDL_RWops *open_commands(CR_Replay *run)
+{
+    char text[256];
+    unsigned long long bytes, passBytes;
+    Uint32 checksum, passCrc;
+    SDL_RWops *manifest = CR_Open(run->input, "manifest.txt", "rb");
+    if (!manifest) {
+        fprintf(stderr, "Missing manifest.txt: invalid or unfinished capture\n");
+        return NULL;
+    }
+    size_t len = SDL_RWread(manifest, text, 1, sizeof(text) - 1);
+    Sint64 size = SDL_RWsize(manifest);
+    SDL_RWclose(manifest);
+    text[len] = 0;
+    int consumed = 0;
+    int v2 = sscanf(text, CR_MANIFEST_V2 "%n", &run->first, &run->count, &bytes, &checksum,
+        &run->attachments, &passBytes, &passCrc, &consumed) == 7;
+    if ((!v2 && sscanf(text, CR_MANIFEST "%n", &run->first, &run->count, &bytes, &checksum, &consumed) != 4) ||
+        size != (Sint64) len || consumed != (int) len ||
+        !run->count || run->first > UINT32_MAX - run->count || !bytes ||
+        (v2 && (!run->attachments || passBytes / sizeof(CR_Attachment) < run->attachments))) {
+        fprintf(stderr, "Invalid or unsupported trace manifest\n");
+        return NULL;
+    }
+    if (run->single && run->frame >= run->count) {
+        fprintf(stderr, "Frame %u is outside [0, %u)\n", run->frame, run->count);
+        return NULL;
+    }
+    if (run->passFilter && !v2) {
+        fprintf(stderr, "--pass requires a capture recorded with --passes\n");
+        return NULL;
+    }
+    if (v2) {
+        run->references = open_verified(run->input, "passes.bin", passBytes, passCrc);
+        if (!run->references) return NULL;
+        if (!run->framesOnly) {
+            run->passes = CR_NewPasses(run->first, CR_CheckAttachment, run);
+            if (!run->passes) return NULL;
+        }
+    }
+    return open_verified(run->input, "commands.bin", bytes, checksum);
+}
+
+static int parse_threshold(const char *text, double *result)
+{
+    char *end;
+    errno = 0;
+    *result = strtod(text, &end);
+    return end != text && !*end && !errno && isfinite(*result) && *result >= 0;
+}
+
 static int usage(void)
 {
     fprintf(stderr, "Usage: celesterender-replay TRACE_DIR [--driver Vulkan|D3D11|OpenGL] "
-        "[--show] [--frame N] [--tolerance 0..255] [--out NEW_DIR [--dump-all]]\n"
+        "[--show] [--frame N] [--pass N|NAME | --frames-only] [--tolerance 0..255] "
+        "[--float-atol N] [--float-rtol N] [--out NEW_DIR [--dump-all]]\n"
         "Frames are zero-based relative to the first reference. --show waits for a key at the end.\n"
+        "Pass numbers restart at 0 per present. A pass filter still checks the final frame.\n"
         "Exit: 0 match, 1 pixel mismatch, 2 invalid input or replay error.\n");
     return 2;
 }
@@ -164,28 +199,33 @@ int main(int argc, char **argv)
         const char *arg = argv[i];
         if (!SDL_strcmp(arg, "--show")) { run.show = 1; continue; }
         if (!SDL_strcmp(arg, "--dump-all")) { run.dumpAll = 1; continue; }
+        if (!SDL_strcmp(arg, "--frames-only")) { run.framesOnly = 1; continue; }
         if (i + 1 == argc) return usage();
         const char *value = argv[++i];
         if (!SDL_strcmp(arg, "--driver")) driver = value;
         else if (!SDL_strcmp(arg, "--out")) run.output = value;
-        else if (!SDL_strcmp(arg, "--frame")) {
+        else if (!SDL_strcmp(arg, "--pass")) run.passFilter = value;
+        else if (!SDL_strcmp(arg, "--float-atol")) {
+            if (!parse_threshold(value, &run.atol)) return usage();
+        } else if (!SDL_strcmp(arg, "--float-rtol")) {
+            if (!parse_threshold(value, &run.rtol)) return usage();
+        } else if (!SDL_strcmp(arg, "--frame")) {
             if (!CR_ParseUint(value, &run.frame)) return usage();
             run.single = 1;
         } else if (!SDL_strcmp(arg, "--tolerance")) {
             if (!CR_ParseUint(value, &run.tolerance) || run.tolerance > 255) return usage();
         } else return usage();
     }
-    if (run.dumpAll && !run.output) return usage();
+    if ((run.dumpAll && !run.output) || (run.framesOnly && run.passFilter)) return usage();
     if (SDL_strcasecmp(driver, "Vulkan") && SDL_strcasecmp(driver, "D3D11") && SDL_strcasecmp(driver, "OpenGL"))
         return usage();
 
     SDL_SetMainReady();
     SDL_SetHintWithPriority("FNA3D_DISABLE_TRACING", "1", SDL_HINT_OVERRIDE);
     SDL_SetHintWithPriority("FNA3D_FORCE_DRIVER", driver, SDL_HINT_OVERRIDE);
-    SDL_RWops *stream = open_commands(&run);
-    if (!stream) return 2;
-
     int result = 2;
+    SDL_RWops *stream = open_commands(&run);
+    if (!stream) goto done;
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         fprintf(stderr, "SDL video initialization failed: %s\n", SDL_GetError());
         goto done;
@@ -198,17 +238,30 @@ int main(int argc, char **argv)
             fprintf(stderr, "Cannot create output; specify a new directory with an existing parent\n");
             goto done;
         }
+        static const char passHeader[] = CR_REPORT_FIELDS;
+        if (run.passes && (!(run.passReport = CR_Open(run.output, "passes.csv", "wb")) ||
+            SDL_RWwrite(run.passReport, passHeader, 1, sizeof(passHeader) - 1) != sizeof(passHeader) - 1)) {
+            fprintf(stderr, "Cannot create pass report\n");
+            goto done;
+        }
     }
-    if (!CR_Play(&run, stream) || run.checked != (run.single ? 1 : run.count)) {
+    if (!CR_Play(&run, stream) || run.checked != (run.single ? 1 : run.count) || !CR_PassesComplete(&run)) {
         fprintf(stderr, "Replay did not complete (checked %u frames)\n", run.checked);
         goto done;
     }
-    result = run.failures ? 1 : 0;
+    result = run.failures || run.passFailed ? 1 : 0;
+    if (run.passes) {
+        printf("Pass outputs: checked=%u failed=%u max_byte_error=%.9g max_float_error=%.9g atol=%.9g rtol=%.9g\n",
+            run.passChecked, run.passFailed, run.maxByteError, run.maxFloatError, run.atol, run.rtol);
+    }
     printf("%s driver=%s checked=%u failed=%u max_error=%u tolerance=%u\n",
         result ? "FAIL" : "PASS", driver, run.checked, run.failures, run.peak, run.tolerance);
 done:
     if (run.report && SDL_RWclose(run.report) != 0) result = 2;
-    SDL_RWclose(stream);
+    if (run.passReport && SDL_RWclose(run.passReport) != 0) result = 2;
+    CR_FreePasses(run.passes);
+    if (run.references) SDL_RWclose(run.references);
+    if (stream) SDL_RWclose(stream);
     SDL_Quit();
     return result;
 }

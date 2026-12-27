@@ -43,9 +43,11 @@ def prepare(game, args, port):
                        "VSync": "true", "SFXVolume": "0", "MusicVolume": "0"}.items():
         settings = re.sub(f"<{key}>[^<]*</{key}>", f"<{key}>{value}</{key}>", settings)
     (saves / "settings.celeste").write_text(settings, encoding="utf-8")
+    # Initialize the disposable profile for the pinned Everest baseline.
+    # Otherwise its first-run menu can cancel a TAS just as DebugRC starts.
     (saves / "modsettings-Everest.celeste").write_text(
         f"DebugRCPort: {port}\nDebugModeInEverest: true\nDiscordRichPresence: false\n"
-        "AutoUpdateModsOnStartup: false\n", encoding="utf-8")
+        "AutoUpdateModsOnStartup: false\nCurrentVersion: 1.6662.0\n", encoding="utf-8")
     (saves / "modsettings-CelesteTAS.celeste").write_text(
         "Enabled: true\nInfoHud: false\nShowHitboxes: false\nSimplifiedGraphics: false\n"
         "LaunchStudioAtBoot: false\nAttemptConnectStudio: false\nShowStudioUpdateBanner: false\n",
@@ -65,7 +67,8 @@ def capture(game, args, port):
             return response.read().decode("utf-8")
 
     env = dict(os.environ, EVEREST_SAVEPATH=str(game), CELESTERENDER_CAPTURE=str(args.output),
-               CELESTERENDER_START="trigger", CELESTERENDER_FRAMES=str(args.frames))
+               CELESTERENDER_START="trigger", CELESTERENDER_FRAMES=str(args.frames),
+               CELESTERENDER_PASSES="1" if args.passes else "0")
     env.pop("FNA3D_DISABLE_TRACING", None)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -129,6 +132,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--driver", choices=["Vulkan", "D3D11"], default="Vulkan")
     parser.add_argument("--gi", action="store_true", help="Include the installed unpacked CelesteGI mod")
+    parser.add_argument("--passes", action="store_true", help="Capture all color pass outputs, starting one present after trigger")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("This capture helper targets Windows; use native capture on other systems")
@@ -153,8 +157,11 @@ def main():
                 print("\n".join((game / "log.txt").read_text(errors="replace").splitlines()[-10:]),
                       file=sys.stderr)
             raise
+    manifest = (args.output / "manifest.txt").read_text(encoding="ascii")
+    if args.passes and not manifest.startswith("CelesteRender 2\n"):
+        raise RuntimeError("Expected a pass capture. Rebuild the replay library with pass support.")
     print(args.output)
-    print((args.output / "manifest.txt").read_text(encoding="ascii"), end="")
+    print(manifest, end="")
 
 
 if __name__ == "__main__":

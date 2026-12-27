@@ -23,15 +23,20 @@ For Linux with SDL2 development files, configure with
 The single-config executable is `build/replay/fna3d/celesterender-replay`.
 Do not enable upstream `TRACING_SUPPORT` alongside this option.
 
-The synthetic CTest uses a real Vulkan device but no game assets. It exercises
-pre-roll, resource creation and disposal, unbinding a sampler, backbuffer resize,
-clear-only frames, a one-level RGB mismatch, tolerance and incomplete inputs.
+The synthetic CTest uses a Vulkan device but no game assets. It exercises
+pre-roll, target reuse, multiple attachments, marker boundaries, clear-only
+passes, resize, non-finite values, tolerances, size limits and incomplete
+inputs. Its negative case changes hidden alpha and HDR while keeping every
+displayed pixel identical. To also replay the exact synthetic pass fixture
+on other installed drivers, set `$env:CELESTERENDER_TEST_DRIVERS="D3D11;OpenGL"`
+before running CTest.
 
 ## Record a Celeste fixture (Windows)
 
 ```powershell
 python tools/capture.py captures/1a.crtrace --frames 8
 python tools/capture.py captures/1a-gi.crtrace --gi --at 150 --frames 16
+python tools/capture.py captures/1a-gi-passes.crtrace --gi --at 150 --frames 3 --passes
 ```
 
 Use Python 3.9+ and an initialized x64 Everest install with CelesteTAS.zip.
@@ -49,6 +54,11 @@ This is a scene locator, **not an exact TAS-frame breakpoint**. A trace frame
 is a call to SwapBuffers, not an update or a unit of IGT. Loading, hitstop and
 fast-forward can change the mapping. Reuse the **same capture** to compare
 builds; don't rerecord it for every test.
+
+With `--passes`, the trigger selects the **next complete present** so no
+early pass is missed. Use a short range. One local 1A GI sample added about
+36 MiB per present for the uncompressed outputs, on top of command history.
+For a graphics-only scene omit `--gi`; no mod changes are needed.
 
 ## Replay and diagnose
 
@@ -74,6 +84,53 @@ builds; don't rerecord it for every test.
   RGB error, maximum channel error, changed pixels and pixels over tolerance.
   A pixel fails when **any** channel exceeds the threshold.
 
+## Pass diagnostics
+
+```powershell
+$trace = "captures/1a-gi-passes.crtrace"
+Import-Csv "$trace/passes.csv" | Where-Object frame -eq 0 | Format-Table pass,slot,target,name,format,width,height
+& $player $trace --out exact
+& $player $trace --frame 0 --pass Trace --out lighting --dump-all
+& $player $trace --frame 0 --pass 26
+& $player $trace --frames-only
+& $player $trace --driver D3D11 --tolerance 1 --float-atol 0.002 --out cross-driver
+```
+
+- Pass captures are detected automatically. Default: check **every**
+  attachment and final frame, with zero tolerance. `--pass` takes a zero-based
+  ordinal per present or an exact label (all occurrences). The label may
+  be a technique such as `Trace`, not the mod's method name. A filter still
+  checks the final frame and executes all preceding draws and diagnostic
+  reads. An absent selection, or a pass filter on a v1 trace, exits 2.
+- `--frames-only` is a control: verify stream integrity but do not issue
+  pass readbacks during playback. Compare only the final RGB. This is useful
+  to catch changes in behavior caused by additional synchronization.
+- `--tolerance` applies to 8-bit outputs including offscreen alpha.
+  `--float-atol` and `--float-rtol` apply to float outputs only. Both default
+  to 0. The cross-driver example is a diagnostic policy, **not** a universal
+  error bound. Keep the exact report and inspect the first divergence.
+- The capture's `passes.csv` indexes `passes.bin`: `command_offset` points
+  to the closing command; `data_offset` and `bytes` select the native image.
+  The report's `passes.csv` adds MAE, peak, pixel counts, non-finite channel
+  count and the first bad coordinate, channel (zero-based), expected and
+  actual values. A pass with two attachments has two rows. Target 0 is the
+  backbuffer. Names and ordinals are not interchangeable across captures.
+- On mismatch, `--out` writes native `expected-pNNNN-sS-PPPPPPPP.bin` and
+  `actual-…bin` (pass, slot, absolute present), their PNG previews and
+  `diff-…png`. Add `--dump-all` for actual files even on a match. Previews
+  are opaque and clip floats to [0,1]; one-channel data is grayscale.
+  Red marks over-threshold pixels, including alpha-only differences;
+  gray marks changes within tolerance. **Compare the raw values, not the
+  preview.**
+
+For example, on an RTX 4090 a three-present 1A GI recording contained 111
+outputs. Vulkan replay matched all of them. On D3D11 the first difference
+was `Trace` (pass 26) in RGBA16F. Two of the three final images still matched
+exactly. A final-frame-only check would have missed those intermediate
+differences. This is an example from one capture, not a fixed pass list.
+
+## Local regression suite
+
 To rerun a local suite whenever the renderer changes:
 
 ```powershell
@@ -96,7 +153,8 @@ the following environment variables as desired:
 | --- | --- | --- |
 | `CELESTERENDER_START` | `0` | First zero-based present, or `trigger` to wait for a file named `start` inside the capture directory. |
 | `CELESTERENDER_FRAMES` | `1` | Number of consecutive reference frames to capture. |
-| `CELESTERENDER_MAX_MB` | `2048` | Cap on command bytes in MiB, including warm-up. PNGs are extra. |
+| `CELESTERENDER_PASSES` | `0` | `1` records logical color pass outputs (v2). With `trigger`, start one present after the signal is observed. |
+| `CELESTERENDER_MAX_MB` | `2048` | Combined cap in MiB for commands including warm-up and optional pass data. PNGs and indexes are extra. |
 
 The command writer starts at device creation even in trigger mode. Texture
 uploads, effects and state often originate hundreds of frames before the
@@ -107,6 +165,15 @@ lossless `reference-<present>.png`. It seals `commands.bin` at the last
 selected present, then writes `manifest.txt` with the frame range, byte
 count and CRC32. Missing manifests mean incomplete captures. Synchronous
 readbacks are intentional; this is not a game performance benchmark.
+
+With pass capture on, FNA3D tracks target bindings and closes a logical
+pass at a target switch, reset, present or explicit marker. To name or
+split a pass, flush deferred draws, bind its target and call
+`FNA3D_SetStringMarker(device, "CR:pass GI.Trace")` **before** drawing it.
+Supported offscreen outputs are tightly packed, non-MSAA 2D RGBA8, BGRA8,
+sRGB RGBA8, A8 and 1-, 2- or 4-channel half/float textures at level zero.
+Depth/stencil is not compared. Unsupported color outputs abort capture; do
+not treat an incomplete directory as a fixture. See the [pass design](PASS-REPLAY.md).
 
 The command codec is derived from the pinned [FNA3D recorder and player](https://github.com/FNA-XNA/FNA3D/tree/2a6f8586c8d032da18f707eb340bfbef26d1ff8b/replay).
 [Our integration patch](../patches/render-replay.patch) is applied only to

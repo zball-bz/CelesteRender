@@ -19,7 +19,30 @@
  	FNA3D_Rect *sourceRectangle,
  	FNA3D_Rect *destinationRectangle,
  	void* overrideWindowHandle
-@@ -383,7 +384,7 @@
+@@ -121,6 +122,7 @@
+ );
+ 
+ void FNA3D_Trace_SetRenderTargets(
++	FNA3D_Device *device,
+ 	FNA3D_RenderTargetBinding *renderTargets,
+ 	int32_t numRenderTargets,
+ 	FNA3D_Renderbuffer *depthStencilBuffer,
+@@ -133,6 +135,7 @@
+ );
+ 
+ void FNA3D_Trace_ResetBackbuffer(
++	FNA3D_Device *device,
+ 	FNA3D_PresentationParameters *presentationParameters
+ );
+ 
+@@ -377,13 +380,13 @@
+ 	FNA3D_Query *query
+ );
+ 
+-void FNA3D_Trace_SetStringMarker(const char *text);
++void FNA3D_Trace_SetStringMarker(FNA3D_Device *device, const char *text);
+ 
+ void FNA3D_Trace_SetTextureName(void *texture, const char *text);
  
  #define TRACE_CREATEDEVICE FNA3D_Trace_CreateDevice(presentationParameters, debugMode);
  #define TRACE_DESTROYDEVICE FNA3D_Trace_DestroyDevice();
@@ -28,13 +51,34 @@
  #define TRACE_CLEAR FNA3D_Trace_Clear(options, color, depth, stencil);
  #define TRACE_DRAWINDEXEDPRIMITIVES FNA3D_Trace_DrawIndexedPrimitives(primitiveType, baseVertex, minVertexIndex, numVertices, startIndex, primitiveCount, indices, indexElementSize);
  #define TRACE_DRAWINSTANCEDPRIMITIVES FNA3D_Trace_DrawInstancedPrimitives(primitiveType, baseVertex, minVertexIndex, numVertices, startIndex, primitiveCount, instanceCount, indices, indexElementSize);
+@@ -399,9 +402,9 @@
+ #define TRACE_VERIFYSAMPLER FNA3D_Trace_VerifySampler(index, texture, sampler);
+ #define TRACE_VERIFYVERTEXSAMPLER FNA3D_Trace_VerifyVertexSampler(index, texture, sampler);
+ #define TRACE_APPLYVERTEXBUFFERBINDINGS FNA3D_Trace_ApplyVertexBufferBindings(bindings, numBindings, bindingsUpdated, baseVertex);
+-#define TRACE_SETRENDERTARGETS FNA3D_Trace_SetRenderTargets(renderTargets, numRenderTargets, depthStencilBuffer, depthFormat, preserveTargetContents);
++#define TRACE_SETRENDERTARGETS FNA3D_Trace_SetRenderTargets(device, renderTargets, numRenderTargets, depthStencilBuffer, depthFormat, preserveTargetContents);
+ #define TRACE_RESOLVETARGET FNA3D_Trace_ResolveTarget(target);
+-#define TRACE_RESETBACKBUFFER FNA3D_Trace_ResetBackbuffer(presentationParameters);
++#define TRACE_RESETBACKBUFFER FNA3D_Trace_ResetBackbuffer(device, presentationParameters);
+ #define TRACE_READBACKBUFFER FNA3D_Trace_ReadBackbuffer(x, y, w, h, dataLength);
+ #define TRACE_CREATETEXTURE2D FNA3D_Trace_CreateTexture2D(format, width, height, levelCount, isRenderTarget, result);
+ #define TRACE_CREATETEXTURE3D FNA3D_Trace_CreateTexture3D(format, width, height, depth, levelCount, result);
+@@ -437,7 +440,7 @@
+ #define TRACE_QUERYBEGIN FNA3D_Trace_QueryBegin(query);
+ #define TRACE_QUERYEND FNA3D_Trace_QueryEnd(query);
+ #define TRACE_QUERYPIXELCOUNT FNA3D_Trace_QueryPixelCount(query);
+-#define TRACE_SETSTRINGMARKER FNA3D_Trace_SetStringMarker(text);
++#define TRACE_SETSTRINGMARKER FNA3D_Trace_SetStringMarker(device, text);
+ #define TRACE_SETTEXTURENAME FNA3D_Trace_SetTextureName(texture, text);
+ 
+ #else
 --- a/src/FNA3D_Tracing.c
 +++ b/src/FNA3D_Tracing.c
 @@ -28,6 +28,7 @@
  
  #include "mojoshader.h"
  #include "FNA3D_Tracing.h"
-+#include "frames.h" /* CelesteRender: opt-in bounded capture. */
++#include "passes.h" /* CelesteRender: opt-in bounded capture. */
  
  #include <SDL.h>
  
@@ -128,7 +172,15 @@
  	FNA3D_Rect *sourceRectangle,
  	FNA3D_Rect *destinationRectangle,
  	void* overrideWindowHandle
-@@ -310,6 +316,10 @@
+@@ -291,6 +297,7 @@
+ 
+ 	SDL_LockMutex(traceLock);
+ 
++	CR_CaptureBoundary(device, traceBufferCurrentSize, CR_PRESENT, NULL);
+ 	WRITE(MARK_SWAPBUFFERS);
+ 	WRITE(hasSource);
+ 	if (hasSource)
+@@ -310,6 +317,10 @@
  	}
  
  	FNA3D_Trace_FlushMemory();
@@ -139,7 +191,39 @@
  	SDL_UnlockMutex(traceLock);
  }
  
-@@ -568,7 +578,7 @@
+@@ -324,6 +335,7 @@
+ 		return;
+ 	}
+ 	SDL_LockMutex(traceLock);
++	CR_Clear(CR_recording, options);
+ 	WRITE(MARK_CLEAR);
+ 	WRITE(options);
+ 	WRITE(color->x);
+@@ -352,6 +364,7 @@
+ 	}
+ 	SDL_LockMutex(traceLock);
+ 	obj = FNA3D_Trace_FetchIndexBuffer(indices);
++	CR_Draw(CR_recording);
+ 	WRITE(MARK_DRAWINDEXEDPRIMITIVES);
+ 	WRITE(primitiveType);
+ 	WRITE(baseVertex);
+@@ -382,6 +395,7 @@
+ 	}
+ 	SDL_LockMutex(traceLock);
+ 	obj = FNA3D_Trace_FetchIndexBuffer(indices);
++	CR_Draw(CR_recording);
+ 	WRITE(MARK_DRAWINSTANCEDPRIMITIVES);
+ 	WRITE(primitiveType);
+ 	WRITE(baseVertex);
+@@ -405,6 +419,7 @@
+ 		return;
+ 	}
+ 	SDL_LockMutex(traceLock);
++	CR_Draw(CR_recording);
+ 	WRITE(MARK_DRAWPRIMITIVES);
+ 	WRITE(primitiveType);
+ 	WRITE(vertexStart);
+@@ -568,7 +583,7 @@
  		return;
  	}
  	SDL_LockMutex(traceLock);
@@ -148,7 +232,7 @@
  	WRITE(MARK_VERIFYSAMPLER);
  	WRITE(index);
  	WRITE(obj);
-@@ -593,7 +603,7 @@
+@@ -593,7 +608,7 @@
  		return;
  	}
  	SDL_LockMutex(traceLock);
@@ -157,7 +241,81 @@
  	WRITE(MARK_VERIFYVERTEXSAMPLER);
  	WRITE(index);
  	WRITE(obj);
-@@ -1551,7 +1561,7 @@
+@@ -647,6 +662,7 @@
+ }
+ 
+ void FNA3D_Trace_SetRenderTargets(
++	FNA3D_Device *device,
+ 	FNA3D_RenderTargetBinding *renderTargets,
+ 	int32_t numRenderTargets,
+ 	FNA3D_Renderbuffer *depthStencilBuffer,
+@@ -661,6 +677,8 @@
+ 		return;
+ 	}
+ 	SDL_LockMutex(traceLock);
++	CR_CaptureBoundary(device, traceBufferCurrentSize, CR_BIND, NULL);
++	CR_BindTargets(CR_recording, renderTargets, numRenderTargets);
+ 	WRITE(MARK_SETRENDERTARGETS);
+ 	WRITE(numRenderTargets);
+ 	for (i = 0; i < numRenderTargets; i += 1)
+@@ -758,6 +776,7 @@
+ }
+ 
+ void FNA3D_Trace_ResetBackbuffer(
++	FNA3D_Device *device,
+ 	FNA3D_PresentationParameters *presentationParameters
+ ) {
+ 	if (!traceEnabled)
+@@ -768,6 +787,7 @@
+ 	SDL_assert(presentationParameters->deviceWindowHandle == windowHandle);
+ 
+ 	SDL_LockMutex(traceLock);
++	CR_CaptureBoundary(device, traceBufferCurrentSize, CR_RESET, NULL);
+ 	WRITE(MARK_RESETBACKBUFFER);
+ 	WRITE(presentationParameters->backBufferWidth);
+ 	WRITE(presentationParameters->backBufferHeight);
+@@ -816,6 +836,7 @@
+ 	}
+ 	SDL_LockMutex(traceLock);
+ 	FNA3D_Trace_RegisterTexture(retval);
++	if (isRenderTarget) CR_RegisterTarget(CR_recording, retval, format, width, height);
+ 	WRITE(MARK_CREATETEXTURE2D);
+ 	WRITE(format);
+ 	WRITE(width);
+@@ -880,6 +901,7 @@
+ 	SDL_LockMutex(traceLock);
+ 	obj = FNA3D_Trace_FetchTexture(texture);
+ 	traceTexture[obj] = NULL;
++	CR_ForgetTarget(CR_recording, texture);
+ 	WRITE(MARK_ADDDISPOSETEXTURE);
+ 	WRITE(obj);
+ 	SDL_UnlockMutex(traceLock);
+@@ -1422,6 +1444,7 @@
+ 	SDL_LockMutex(traceLock);
+ 	obj = FNA3D_Trace_FetchEffect(effect);
+ 	effectData = traceEffectData[obj];
++	if (CR_recording) CR_Technique(CR_recording, effectData->current_technique ? effectData->current_technique->name : NULL);
+ 	WRITE(MARK_APPLYEFFECT);
+ 	WRITE(obj);
+ 	WRITE(pass);
+@@ -1532,7 +1555,7 @@
+ 	SDL_UnlockMutex(traceLock);
+ }
+ 
+-void FNA3D_Trace_SetStringMarker(const char *text)
++void FNA3D_Trace_SetStringMarker(FNA3D_Device *device, const char *text)
+ {
+ 	int32_t len;
+ 
+@@ -1543,6 +1566,7 @@
+ 
+ 	SDL_LockMutex(traceLock);
+ 	len = (int32_t) SDL_strlen(text) + 1;
++	CR_CaptureBoundary(device, traceBufferCurrentSize, CR_MARKER, text);
+ 	WRITE(MARK_SETSTRINGMARKER);
+ 	WRITE(len);
+ 	WRITEMEM(text, len);
+@@ -1551,7 +1575,7 @@
  
  void FNA3D_Trace_SetTextureName(void *texture, const char *text)
  {
@@ -183,6 +341,77 @@
  	VULKAN_INTERNAL_GetTextureData(
  		driverData,
  		(FNA3D_Texture*) renderer->fauxBackbufferColor.handle,
+@@ -9118,6 +9126,20 @@
+ 	void* data,
+ 	int32_t dataLength
+ ) {
++	/* A pass checkpoint can read a still-bound clear-only target. */
++	VulkanRenderer *renderer = (VulkanRenderer*) driverData;
++	if (renderer->shouldClearColorOnBeginPass)
++	{
++		int32_t i;
++		for (i = 0; i < renderer->nextRenderPassColorAttachmentCount; i += 1)
++		{
++			if (renderer->nextRenderPassColorAttachments[i] == (VulkanTexture*) texture)
++			{
++				VULKAN_INTERNAL_BeginRenderPass(renderer);
++				break;
++			}
++		}
++	}
+ 	VULKAN_INTERNAL_GetTextureData(
+ 		driverData,
+ 		texture,
+--- a/src/FNA3D_Driver_OpenGL.h
++++ b/src/FNA3D_Driver_OpenGL.h
+@@ -218,6 +218,7 @@
+ #define GL_TEXTURE_BASE_LEVEL				0x813C
+ #define GL_TEXTURE_MAX_LEVEL				0x813D
+ #define GL_TEXTURE_LOD_BIAS				0x8501
++#define GL_PACK_ALIGNMENT				0x0D05
+ #define GL_UNPACK_ALIGNMENT				0x0CF5
+ 
+ /* Multitexture */
+--- a/src/FNA3D_Driver_OpenGL.c
++++ b/src/FNA3D_Driver_OpenGL.c
+@@ -3249,15 +3249,19 @@
+ 	/* glReadPixels should be faster than reading
+ 	 * back from the render target if we are already bound.
+ 	 */
++	/* Bound pass outputs are not necessarily RGBA8. Preserve floating
++	 * point channels and use tight rows even for odd-width R16F. */
++	renderer->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+ 	renderer->glReadPixels(
+ 		subX,
+ 		subY,
+ 		subW,
+ 		subH,
+-		GL_RGBA, /* FIXME: Assumption! */
+-		GL_UNSIGNED_BYTE,
++		XNAToGL_TextureFormat[texture->format],
++		XNAToGL_TextureDataType[texture->format],
+ 		data
+ 	);
++	renderer->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+ 
+ 	if (texUnbound)
+ 	{
+@@ -4183,6 +4187,7 @@
+ 			h == textureHeight	)
+ 	{
+ 		/* Just throw the whole texture into the user array. */
++		renderer->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+ 		renderer->glGetTexImage(
+ 			GL_TEXTURE_2D,
+ 			level,
+@@ -4190,6 +4195,7 @@
+ 			XNAToGL_TextureDataType[glTexture->format],
+ 			data
+ 		);
++		renderer->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+ 	}
+ 	else
+ 	{
 --- a/replay/replay.c
 +++ b/replay/replay.c
 @@ -27,6 +27,7 @@
@@ -193,7 +422,7 @@
  
  #define MARK_CREATEDEVICE			0
  #define MARK_DESTROYDEVICE			1
-@@ -87,18 +88,25 @@
+@@ -87,18 +88,27 @@
  #define MARK_SETSTRINGMARKER			56
  #define MARK_SETTEXTURENAME			57
  
@@ -202,12 +431,14 @@
  {
 -	#define READ(val) ops->read(ops, &val, sizeof(val), 1)
 -
++	Uint64 position = 0;
 +	#define READ_BYTES(ptr, length) do { \
 +		size_t bytes = (size_t) (length); \
 +		if (bytes && (!(ptr) || SDL_RWread(ops, ptr, 1, bytes) != bytes)) { \
 +			SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Bad trace read at present %u", session->present); \
 +			goto cleanup; \
 +		} \
++		position += bytes; \
 +	} while (0)
 +	#define READ(val) READ_BYTES(&val, sizeof(val))
 +
@@ -225,7 +456,7 @@
  	uint8_t debugMode;
  
  	/* SwapBuffers */
-@@ -239,20 +247,11 @@
+@@ -239,20 +249,11 @@
  			trace##array[i] = object; \
  		}
  
@@ -247,7 +478,7 @@
  		return 0;
  	}
  	READ(presentationParameters.backBufferWidth);
-@@ -267,11 +266,9 @@
+@@ -267,11 +268,9 @@
  	READ(debugMode);
  
  	/* Create a window alongside the device */
@@ -262,7 +493,7 @@
  	presentationParameters.deviceWindowHandle = SDL_CreateWindow(
  		"FNA3D Replay",
  		SDL_WINDOWPOS_CENTERED,
-@@ -280,7 +277,15 @@
+@@ -280,16 +279,26 @@
  		presentationParameters.backBufferHeight,
  		flags
  	);
@@ -279,7 +510,18 @@
  
  	/* Go through all the calls, let vsync do the timing if applicable */
  	run = 1;
-@@ -306,15 +311,26 @@
+ 	READ(mark);
+ 	while (run && mark != MARK_DESTROYDEVICE)
+ 	{
++		Uint64 command = position - 1;
+ 		switch (mark)
+ 		{
+ 		case MARK_SWAPBUFFERS:
++			if (!CR_EndPass(session->passes, device, command, CR_PRESENT, NULL)) goto cleanup;
+ 			READ(hasSource);
+ 			if (hasSource)
+ 			{
+@@ -306,15 +315,26 @@
  				READ(destinationRectangle.w);
  				READ(destinationRectangle.h);
  			}
@@ -307,7 +549,39 @@
  				{
  					run = 0;
  				}
-@@ -475,7 +491,7 @@
+@@ -322,6 +342,7 @@
+ 			break;
+ 		case MARK_CLEAR:
+ 			READ(options);
++			CR_Clear(session->passes, options);
+ 			READ(color.x);
+ 			READ(color.y);
+ 			READ(color.z);
+@@ -331,6 +352,7 @@
+ 			FNA3D_Clear(device, options, &color, depth, stencil);
+ 			break;
+ 		case MARK_DRAWINDEXEDPRIMITIVES:
++			CR_Draw(session->passes);
+ 			READ(primitiveType);
+ 			READ(baseVertex);
+ 			READ(minVertexIndex);
+@@ -352,6 +374,7 @@
+ 			);
+ 			break;
+ 		case MARK_DRAWINSTANCEDPRIMITIVES:
++			CR_Draw(session->passes);
+ 			READ(primitiveType);
+ 			READ(baseVertex);
+ 			READ(minVertexIndex);
+@@ -375,6 +398,7 @@
+ 			);
+ 			break;
+ 		case MARK_DRAWPRIMITIVES:
++			CR_Draw(session->passes);
+ 			READ(primitiveType);
+ 			READ(vertexStart);
+ 			READ(primitiveCount);
+@@ -475,7 +499,7 @@
  			FNA3D_VerifySampler(
  				device,
  				index,
@@ -316,7 +590,7 @@
  				&sampler
  			);
  			break;
-@@ -492,7 +508,7 @@
+@@ -492,7 +516,7 @@
  			FNA3D_VerifyVertexSampler(
  				device,
  				index,
@@ -325,7 +599,31 @@
  				&sampler
  			);
  			break;
-@@ -671,12 +687,8 @@
+@@ -541,6 +565,7 @@
+ 			SDL_free(bindings);
+ 			break;
+ 		case MARK_SETRENDERTARGETS:
++			if (!CR_EndPass(session->passes, device, command, CR_BIND, NULL)) goto cleanup;
+ 			READ(numRenderTargets);
+ 			if (numRenderTargets == 0)
+ 			{
+@@ -609,6 +634,7 @@
+ 			READ(depthFormat);
+ 			READ(preserveTargetContents);
+ 
++			CR_BindTargets(session->passes, renderTargets, numRenderTargets);
+ 			FNA3D_SetRenderTargets(
+ 				device,
+ 				renderTargets,
+@@ -662,6 +688,7 @@
+ 			FNA3D_ResolveTarget(device, &resolveTarget);
+ 			break;
+ 		case MARK_RESETBACKBUFFER:
++			if (!CR_EndPass(session->passes, device, command, CR_RESET, NULL)) goto cleanup;
+ 			READ(presentationParameters.backBufferWidth);
+ 			READ(presentationParameters.backBufferHeight);
+ 			READ(presentationParameters.backBufferFormat);
+@@ -671,12 +698,8 @@
  			READ(presentationParameters.presentationInterval);
  			READ(presentationParameters.displayOrientation);
  			READ(presentationParameters.renderTargetUsage);
@@ -340,7 +638,23 @@
  			SDL_SetWindowSize(
  				presentationParameters.deviceWindowHandle,
  				presentationParameters.backBufferWidth,
-@@ -762,7 +774,7 @@
+@@ -717,6 +740,7 @@
+ 				isRenderTarget
+ 			);
+ 			REGISTER_OBJECT(Texture, Texture, texture)
++			if (isRenderTarget) CR_RegisterTarget(session->passes, texture, format, w, h);
+ 			break;
+ 		case MARK_CREATETEXTURE3D:
+ 			READ(format);
+@@ -750,6 +774,7 @@
+ 			break;
+ 		case MARK_ADDDISPOSETEXTURE:
+ 			READ(i);
++			CR_ForgetTarget(session->passes, traceTexture[i]);
+ 			FNA3D_AddDisposeTexture(device, traceTexture[i]);
+ 			traceTexture[i] = NULL;
+ 			break;
+@@ -762,7 +787,7 @@
  			READ(level);
  			READ(dataLength);
  			miscBuffer = SDL_malloc(dataLength);
@@ -349,7 +663,7 @@
  			FNA3D_SetTextureData2D(
  				device,
  				traceTexture[i],
-@@ -787,7 +799,7 @@
+@@ -787,7 +812,7 @@
  			READ(level);
  			READ(dataLength);
  			miscBuffer = SDL_malloc(dataLength);
@@ -358,7 +672,7 @@
  			FNA3D_SetTextureData3D(
  				device,
  				traceTexture[i],
-@@ -813,7 +825,7 @@
+@@ -813,7 +838,7 @@
  			READ(level);
  			READ(dataLength);
  			miscBuffer = SDL_malloc(dataLength);
@@ -367,7 +681,7 @@
  			FNA3D_SetTextureDataCube(
  				device,
  				traceTexture[i],
-@@ -838,7 +850,7 @@
+@@ -838,7 +863,7 @@
  			READ(h);
  			READ(dataLength);
  			miscBuffer = SDL_malloc(dataLength);
@@ -376,7 +690,7 @@
  			FNA3D_SetTextureDataYUV(
  				device,
  				traceTexture[i],
-@@ -1000,7 +1012,7 @@
+@@ -1000,7 +1025,7 @@
  			READ(vertexStride);
  			READ(dataOptions);
  			miscBuffer = SDL_malloc(vertexStride * elementCount);
@@ -385,7 +699,7 @@
  			FNA3D_SetVertexBufferData(
  				device,
  				traceVertexBuffer[i],
-@@ -1057,7 +1069,7 @@
+@@ -1057,7 +1082,7 @@
  			READ(dataLength);
  			READ(dataOptions);
  			miscBuffer = SDL_malloc(dataLength);
@@ -394,7 +708,7 @@
  			FNA3D_SetIndexBufferData(
  				device,
  				traceIndexBuffer[i],
-@@ -1085,7 +1097,7 @@
+@@ -1085,7 +1110,7 @@
  		case MARK_CREATEEFFECT:
  			READ(dataLength);
  			miscBuffer = SDL_malloc(dataLength);
@@ -403,7 +717,7 @@
  			FNA3D_CreateEffect(
  				device,
  				(uint8_t*) miscBuffer,
-@@ -1171,11 +1183,9 @@
+@@ -1171,13 +1196,12 @@
  			effectData = traceEffectData[i];
  			for (vi = 0; vi < effectData->param_count; vi += 1)
  			{
@@ -416,8 +730,11 @@
 +					effectData->params[vi].value.value_count * 4
  				);
  			}
++			if (session->passes) CR_Technique(session->passes, effectData->current_technique ? effectData->current_technique->name : NULL);
  			FNA3D_ApplyEffect(
-@@ -1220,31 +1230,27 @@
+ 				device,
+ 				traceEffect[i],
+@@ -1220,31 +1244,32 @@
  			{
  				SDL_Delay(0);
  			}
@@ -429,6 +746,11 @@
  			miscBuffer = SDL_malloc(dataLength);
 -			ops->read(ops, miscBuffer, dataLength, 1);
 +			READ_BYTES(miscBuffer, dataLength);
++			if (!CR_EndPass(session->passes, device, command, CR_MARKER, (char*) miscBuffer))
++			{
++				SDL_free(miscBuffer);
++				goto cleanup;
++			}
  			FNA3D_SetStringMarker(device, (char*) miscBuffer);
  			SDL_free(miscBuffer);
  			break;
@@ -459,7 +781,7 @@
  	#define FREE_TRACES(type) \
  		if (trace##type##Count > 0) \
  		{ \
-@@ -1274,56 +1280,11 @@
+@@ -1274,56 +1299,11 @@
  		traceEffectData = NULL;
  	}
  	#undef FREE_TRACES

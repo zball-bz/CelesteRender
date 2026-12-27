@@ -86,15 +86,19 @@ endif()
 add_subdirectory("${stage}" fna3d)
 
 if(CELESTERENDER_REPLAY)
-    target_sources(FNA3D PRIVATE replay/capture.c replay/frames.c)
+    target_sources(FNA3D PRIVATE replay/capture.c replay/frames.c replay/passes.c)
     target_include_directories(FNA3D PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/replay")
     target_compile_definitions(FNA3D PRIVATE FNA3D_TRACING CR_CAPTURE_LIBRARY)
 
-    add_executable(celesterender-replay replay/main.c replay/frames.c "${stage}/replay/replay.c")
+    add_executable(celesterender-replay replay/main.c replay/frames.c replay/passes.c
+        replay/verify.c "${stage}/replay/replay.c")
     get_directory_property(fna_defines DIRECTORY "${stage}" COMPILE_DEFINITIONS)
     target_compile_definitions(celesterender-replay PRIVATE SDL_MAIN_HANDLED ${fna_defines})
     target_include_directories(celesterender-replay PRIVATE replay "${stage}/MojoShader")
     target_link_libraries(celesterender-replay PRIVATE FNA3D SDL2::SDL2)
+    if(UNIX)
+        target_link_libraries(celesterender-replay PRIVATE m)
+    endif()
     set_target_properties(celesterender-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fna3d")
     if(WIN32)
         add_custom_command(TARGET celesterender-replay POST_BUILD
