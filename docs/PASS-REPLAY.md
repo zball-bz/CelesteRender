@@ -76,13 +76,36 @@ slot, label, pixel and channel, plus error and count metrics. A mismatch is
 exit 1. Incomplete coverage, bad input, failed I/O or a filter matching
 nothing is exit 2. Don't silently widen thresholds for another GPU.
 
-## Extending the stream to compute (design, not v2 support)
+## Native compute replay (v3)
 
-The extension in [GPU-API.md](GPU-API.md) is also a recording vocabulary.
-Hook it at the **same ordered point** as FNA commands. Introduce a new
-version with length-delimited operations, stable IDs with generations and a
-feature manifest. Reject unknown required operations, binding layouts,
-unsupported capabilities and unrecorded external dependencies.
+Captures that use [compute ABI 1](COMPUTE.md) automatically select v3. They
+add `gpu_ops` to the v2 manifest. Without pass capture the three attachment
+fields are zero and there is no sidecar. A v1/v2 capture is still written
+when no compute operation was used.
+
+Command 58 carries a [fixed header](../replay/gpu.h) and a length-delimited
+payload. The recorder copies SPIR-V, entry name, binding layout, push data,
+uploads and resource IDs, plus all mutating operations including submissions.
+Replay allocates its own resources and remaps IDs, rather than depending on
+record-time pointers, descriptor sets, fences or native image handles.
+Host polling, waits and mapping are observations, not commands. Any later
+uploads based on those observations are already explicit commands.
+
+Before a compute pass, close outstanding graphics work (boundary 5). At
+EndPass, checkpoint only the **currently bound color slots the pass wrote**
+via writable image bindings or image copies (boundary 6). Use the pass
+label; the CSV draw count here counts dispatches. Neither a read-only tap
+nor a dispatch that only writes buffers invents a color pass. Unbound
+scratch images and buffer contents are replayed but have no automatic
+numeric oracle in v3. The synthetic compute fixture separately compares
+readback data with host-computed values. A pass filter still requires a
+matching reference output.
+
+## Remaining design: isolated replay and semantic checkpoints
+
+Beyond the ordered v3 stream, add a feature manifest, explicit frame
+semantics and dependency metadata for standalone replay. The table below
+is the target, not a claim that v3 implements every field.
 
 | Record | Contents required to reconstruct it |
 | --- | --- |

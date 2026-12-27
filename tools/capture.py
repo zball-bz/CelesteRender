@@ -92,6 +92,13 @@ def capture(game, args, port):
         ready = True
         if not (args.output / "commands.bin").exists():
             raise RuntimeError("Capture is not armed. Build with -DCELESTERENDER_REPLAY=ON")
+        # DebugRC starts in the title screen constructor. Wait until it is the
+        # active scene: an earlier load command can be undone by startup.
+        while True:
+            poll()
+            info = re.sub(r"<[^>]+>", " ", rc("tas/info"))
+            if re.search(r"Game Info:\s*Oui(?:TitleScreen|MainMenu)\b", info):
+                break
         tas = urllib.parse.quote(str(game / "capture.tas"), safe="")
         rc("tas/playtas?filePath=" + tas)
         while True:
@@ -158,7 +165,7 @@ def main():
                       file=sys.stderr)
             raise
     manifest = (args.output / "manifest.txt").read_text(encoding="ascii")
-    if args.passes and not manifest.startswith("CelesteRender 2\n"):
+    if args.passes and not manifest.startswith(("CelesteRender 2\n", "CelesteRender 3\n")):
         raise RuntimeError("Expected a pass capture. Rebuild the replay library with pass support.")
     print(args.output)
     print(manifest, end="")

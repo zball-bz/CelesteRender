@@ -184,5 +184,9 @@ include game textures, shader bytecode and buffer data. Keep them local.
 
 Replay tests changes **below** the FNA3D API. It does not rerun C# game logic,
 reload edited mod shaders, record audio or see GPU work submitted directly
-outside FNA3D. New native compute passes will need their own recorded inputs
-or an explicit insertion point in the player.
+outside FNA3D. The [compute extension](COMPUTE.md) does record its native
+operations (v3). Its kernels, bindings and upload data are part of the trace.
+Vulkan is required to replay v3. For earlier graphics recordings, opt in to
+replacing the GI reduction with `--compute-down4` or `--compute-down4-copy`.
+The local CTest suite detects v2 Down4 color checkpoints and exercises both
+paths and a control without pass readbacks.

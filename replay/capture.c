@@ -1,17 +1,23 @@
 #include "passes.h"
+#include "gpu.h"
 #include <stdio.h>
 
 typedef struct {
     char *directory;
     SDL_RWops *commands, *outputs, *index;
     Uint64 bytes, passBytes, limit;
-    Uint32 crc, passCrc, attachments, present, first, frames;
+    Uint32 crc, passCrc, attachments, present, first, frames, gpuOps;
     int armed;
 } Capture;
 
 /* FNA3D 24.01 has one trace stream per process. All writes are under traceLock. */
 static Capture capture;
 CR_Passes *CR_recording;
+
+void CR_CaptureGpuOp(void)
+{
+    capture.gpuOps++;
+}
 
 static void close_capture(void)
 {
@@ -156,6 +162,12 @@ static int finish_capture(Uint8 endMark)
             SDL_SetError("Missing or unfinished attachment data");
             return 0;
         }
+    }
+    if (capture.gpuOps) {
+        len = snprintf(text, sizeof(text), CR_MANIFEST_V3, capture.first, capture.frames,
+            (unsigned long long) capture.bytes, capture.crc, capture.attachments,
+            (unsigned long long) capture.passBytes, capture.passCrc, capture.gpuOps);
+    } else if (CR_recording) {
         len = snprintf(text, sizeof(text), CR_MANIFEST_V2, capture.first, capture.frames,
             (unsigned long long) capture.bytes, capture.crc, capture.attachments,
             (unsigned long long) capture.passBytes, capture.passCrc);

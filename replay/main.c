@@ -129,8 +129,8 @@ static SDL_RWops *open_verified(const char *directory, const char *name, unsigne
 static SDL_RWops *open_commands(CR_Replay *run)
 {
     char text[256];
-    unsigned long long bytes, passBytes;
-    Uint32 checksum, passCrc;
+    unsigned long long bytes = 0, passBytes = 0;
+    Uint32 checksum = 0, passCrc = 0;
     SDL_RWops *manifest = CR_Open(run->input, "manifest.txt", "rb");
     if (!manifest) {
         fprintf(stderr, "Missing manifest.txt: invalid or unfinished capture\n");
@@ -141,12 +141,17 @@ static SDL_RWops *open_commands(CR_Replay *run)
     SDL_RWclose(manifest);
     text[len] = 0;
     int consumed = 0;
-    int v2 = sscanf(text, CR_MANIFEST_V2 "%n", &run->first, &run->count, &bytes, &checksum,
-        &run->attachments, &passBytes, &passCrc, &consumed) == 7;
-    if ((!v2 && sscanf(text, CR_MANIFEST "%n", &run->first, &run->count, &bytes, &checksum, &consumed) != 4) ||
-        size != (Sint64) len || consumed != (int) len ||
-        !run->count || run->first > UINT32_MAX - run->count || !bytes ||
-        (v2 && (!run->attachments || passBytes / sizeof(CR_Attachment) < run->attachments))) {
+    int version = 0;
+    if (sscanf(text, CR_MANIFEST_V3 "%n", &run->first, &run->count, &bytes, &checksum,
+        &run->attachments, &passBytes, &passCrc, &run->gpuOps, &consumed) == 8) version = 3;
+    else if (sscanf(text, CR_MANIFEST_V2 "%n", &run->first, &run->count, &bytes, &checksum,
+        &run->attachments, &passBytes, &passCrc, &consumed) == 7) version = 2;
+    else if (sscanf(text, CR_MANIFEST "%n", &run->first, &run->count, &bytes, &checksum, &consumed) == 4)
+        version = 1;
+    if (!version || size != (Sint64) len || consumed != (int) len || !run->count ||
+        run->first > UINT32_MAX - run->count || !bytes || (version == 3 && !run->gpuOps) ||
+        (version == 2 && !run->attachments) || (!run->attachments && (passBytes || passCrc)) ||
+        passBytes / sizeof(CR_Attachment) < run->attachments) {
         fprintf(stderr, "Invalid or unsupported trace manifest\n");
         return NULL;
     }
@@ -154,11 +159,11 @@ static SDL_RWops *open_commands(CR_Replay *run)
         fprintf(stderr, "Frame %u is outside [0, %u)\n", run->frame, run->count);
         return NULL;
     }
-    if (run->passFilter && !v2) {
+    if (run->passFilter && !run->attachments) {
         fprintf(stderr, "--pass requires a capture recorded with --passes\n");
         return NULL;
     }
-    if (v2) {
+    if (run->attachments) {
         run->references = open_verified(run->input, "passes.bin", passBytes, passCrc);
         if (!run->references) return NULL;
         if (!run->framesOnly) {
@@ -181,6 +186,7 @@ static int usage(void)
 {
     fprintf(stderr, "Usage: celesterender-replay TRACE_DIR [--driver Vulkan|D3D11|OpenGL] "
         "[--show] [--frame N] [--pass N|NAME | --frames-only] [--tolerance 0..255] "
+        "[--compute-down4 | --compute-down4-copy] "
         "[--float-atol N] [--float-rtol N] [--out NEW_DIR [--dump-all]]\n"
         "Frames are zero-based relative to the first reference. --show waits for a key at the end.\n"
         "Pass numbers restart at 0 per present. A pass filter still checks the final frame.\n"
@@ -200,6 +206,12 @@ int main(int argc, char **argv)
         if (!SDL_strcmp(arg, "--show")) { run.show = 1; continue; }
         if (!SDL_strcmp(arg, "--dump-all")) { run.dumpAll = 1; continue; }
         if (!SDL_strcmp(arg, "--frames-only")) { run.framesOnly = 1; continue; }
+        if (!SDL_strcmp(arg, "--compute-down4") || !SDL_strcmp(arg, "--compute-down4-copy")) {
+            if (run.computeDown4) return usage();
+            run.computeDown4 = 1;
+            run.copyDown4 = !SDL_strcmp(arg, "--compute-down4-copy");
+            continue;
+        }
         if (i + 1 == argc) return usage();
         const char *value = argv[++i];
         if (!SDL_strcmp(arg, "--driver")) driver = value;
@@ -217,6 +229,7 @@ int main(int argc, char **argv)
         } else return usage();
     }
     if ((run.dumpAll && !run.output) || (run.framesOnly && run.passFilter)) return usage();
+    if (run.computeDown4 && SDL_strcasecmp(driver, "Vulkan")) return usage();
     if (SDL_strcasecmp(driver, "Vulkan") && SDL_strcasecmp(driver, "D3D11") && SDL_strcasecmp(driver, "OpenGL"))
         return usage();
 
@@ -226,6 +239,10 @@ int main(int argc, char **argv)
     int result = 2;
     SDL_RWops *stream = open_commands(&run);
     if (!stream) goto done;
+    if (run.gpuOps && (SDL_strcasecmp(driver, "Vulkan") || run.computeDown4)) {
+        fprintf(stderr, "A native compute trace requires Vulkan and already contains its dispatches\n");
+        goto done;
+    }
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         fprintf(stderr, "SDL video initialization failed: %s\n", SDL_GetError());
         goto done;
@@ -245,11 +262,14 @@ int main(int argc, char **argv)
             goto done;
         }
     }
-    if (!CR_Play(&run, stream) || run.checked != (run.single ? 1 : run.count) || !CR_PassesComplete(&run)) {
+    if (!CR_Play(&run, stream) || run.checked != (run.single ? 1 : run.count) ||
+        ((!run.single || run.frame + 1 == run.count) && run.executedOps != run.gpuOps) ||
+        !CR_PassesComplete(&run) || !CR_ReplacementComplete(&run)) {
         fprintf(stderr, "Replay did not complete (checked %u frames)\n", run.checked);
         goto done;
     }
     result = run.failures || run.passFailed ? 1 : 0;
+    if (run.gpuOps) printf("Native compute: ops=%u dispatches=%u\n", run.executedOps, run.recordedDispatches);
     if (run.passes) {
         printf("Pass outputs: checked=%u failed=%u max_byte_error=%.9g max_float_error=%.9g atol=%.9g rtol=%.9g\n",
             run.passChecked, run.passFailed, run.maxByteError, run.maxFloatError, run.atol, run.rtol);
@@ -259,6 +279,8 @@ int main(int argc, char **argv)
 done:
     if (run.report && SDL_RWclose(run.report) != 0) result = 2;
     if (run.passReport && SDL_RWclose(run.passReport) != 0) result = 2;
+    if (run.dispatchReport && SDL_RWclose(run.dispatchReport) != 0) result = 2;
+    SDL_free(run.ids);
     CR_FreePasses(run.passes);
     if (run.references) SDL_RWclose(run.references);
     if (stream) SDL_RWclose(stream);

@@ -1,0 +1,218 @@
+--- a/src/FNA3D_Driver_Vulkan_vkfuncs.h
++++ b/src/FNA3D_Driver_Vulkan_vkfuncs.h
+@@ -98,6 +98,10 @@
+ VULKAN_DEVICE_FUNCTION(vkCmdCopyImage)
+ VULKAN_DEVICE_FUNCTION(vkCmdCopyBufferToImage)
+ VULKAN_DEVICE_FUNCTION(vkCmdCopyImageToBuffer)
++VULKAN_DEVICE_FUNCTION(vkCmdDispatch)
++VULKAN_DEVICE_FUNCTION(vkCmdFillBuffer)
++VULKAN_DEVICE_FUNCTION(vkCmdPushConstants)
++VULKAN_DEVICE_FUNCTION(vkCmdUpdateBuffer)
+ VULKAN_DEVICE_FUNCTION(vkCmdDraw)
+ VULKAN_DEVICE_FUNCTION(vkCmdDrawIndexed)
+ VULKAN_DEVICE_FUNCTION(vkCmdEndRenderPass)
+@@ -114,6 +118,7 @@
+ VULKAN_DEVICE_FUNCTION(vkCreateDescriptorSetLayout)
+ VULKAN_DEVICE_FUNCTION(vkCreateFence)
+ VULKAN_DEVICE_FUNCTION(vkCreateFramebuffer)
++VULKAN_DEVICE_FUNCTION(vkCreateComputePipelines)
+ VULKAN_DEVICE_FUNCTION(vkCreateGraphicsPipelines)
+ VULKAN_DEVICE_FUNCTION(vkCreateImage)
+ VULKAN_DEVICE_FUNCTION(vkCreateImageView)
+@@ -138,6 +143,7 @@
+ VULKAN_DEVICE_FUNCTION(vkDestroyPipelineLayout)
+ VULKAN_DEVICE_FUNCTION(vkDestroyRenderPass)
+ VULKAN_DEVICE_FUNCTION(vkDestroySampler)
++VULKAN_DEVICE_FUNCTION(vkDestroyShaderModule)
+ VULKAN_DEVICE_FUNCTION(vkDestroySemaphore)
+ VULKAN_DEVICE_FUNCTION(vkDestroyQueryPool)
+ VULKAN_DEVICE_FUNCTION(vkDeviceWaitIdle)
+--- a/src/FNA3D_Driver_Vulkan.c
++++ b/src/FNA3D_Driver_Vulkan.c
+@@ -36,6 +36,7 @@
+ #include "FNA3D_Memory.h"
+ #include "FNA3D_CommandBuffer.h"
+ #include "FNA3D_PipelineCache.h"
++#include "CelesteRender.h"
+ 
+ #include <SDL.h>
+ #include <SDL_vulkan.h>
+@@ -208,6 +209,7 @@
+ 	RESOURCE_ACCESS_COLOR_ATTACHMENT_READ_WRITE,
+ 	RESOURCE_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_WRITE,
+ 	RESOURCE_ACCESS_MEMORY_TRANSFER_READ_WRITE,
++	RESOURCE_ACCESS_COMPUTE_STORAGE,
+ 	RESOURCE_ACCESS_GENERAL,
+ 
+ 	/* Count */
+@@ -405,6 +407,13 @@
+ 		VK_PIPELINE_STAGE_TRANSFER_BIT,
+ 		VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+ 		VK_IMAGE_LAYOUT_UNDEFINED
++	},
++
++	/* RESOURCE_ACCESS_COMPUTE_STORAGE */
++	{
++		VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
++		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
++		VK_IMAGE_LAYOUT_GENERAL
+ 	},
+ 
+ 	/* RESOURCE_ACCESS_GENERAL */
+@@ -990,6 +999,8 @@
+ 
+ typedef struct VulkanBuffer VulkanBuffer;
+ typedef struct VulkanTexture VulkanTexture;
++typedef struct CR_Object CR_Object;
++typedef struct CR_Pool CR_Pool;
+ 
+ struct VulkanTexture /* Cast from FNA3D_Texture* */
+ {
+@@ -1012,6 +1023,8 @@
+ 		FNA3D_SurfaceFormat colorFormat;
+ 		FNA3D_DepthFormat depthStencilFormat;
+ 	};
++	FNA3D_Device *crOwner;
++	CR_Object *crBorrow;
+ };
+ 
+ static VulkanTexture NullTexture =
+@@ -1083,11 +1096,18 @@
+ 	DescriptorSetData *usedDescriptorSetDatas;
+ 	uint32_t usedDescriptorSetDataCount;
+ 	uint32_t usedDescriptorSetDataCapacity;
++	CR_Pool *crPools;
++	CR_Object *crRetired;
++	uint64_t crEpoch;
++	uint8_t crSubmitted;
+ } VulkanCommandBuffer;
+ 
+ typedef struct VulkanRenderer
+ {
+ 	FNA3D_Device *parentDevice;
++	CR_Context *crContext;
++	SDL_threadID crThread;
++	SDL_atomic_t crTargetFormats;
+ 	FNA3D_MemoryAllocator *allocator;
+ 
+ 	VkInstance instance;
+@@ -1287,6 +1307,12 @@
+ 		PFN_##name name;
+ 	#include "FNA3D_Driver_Vulkan_vkfuncs.h"
+ } VulkanRenderer;
++
++/* CelesteRender compute shares the graphics command buffer and its fence. */
++static void CRVK_Reset(VulkanRenderer *renderer, VulkanCommandBuffer *cb, uint8_t destroy);
++static void CRVK_Shutdown(VulkanRenderer *renderer);
++static void CRVK_Forget(VulkanTexture *texture);
++static uint8_t CRVK_StorageTarget(VulkanRenderer *renderer, FNA3D_SurfaceFormat format, int32_t w, int32_t h);
+ 
+ /* Command Buffer Recording Macro */
+ 
+@@ -3047,6 +3073,7 @@
+ ) {
+ 	int32_t i;
+ 
++	CRVK_Forget(texture);
+ 	if (texture->external)
+ 	{
+ 		SDL_free(texture);
+@@ -4457,6 +4484,7 @@
+ 		commandBufferToSubmit->inFlightFence
+ 	);
+ 	VULKAN_ERROR_CHECK(result, vkQueueSubmit,)
++	commandBufferToSubmit->crSubmitted = 1;
+ 
+ 	if (validSwapchainExists)
+ 	{
+@@ -5409,6 +5437,8 @@
+ 	texture->layerCount = layerCount;
+ 	texture->resourceAccessType = RESOURCE_ACCESS_NONE;
+ 	texture->external = 0;
++	texture->crOwner = renderer->parentDevice;
++	texture->crBorrow = NULL;
+ 
+ 	return 1;
+ }
+@@ -7264,6 +7294,7 @@
+ 	VULKAN_INTERNAL_FlushCommands(renderer, 1);
+ 
+ 	FNA3D_CommandBuffer_Finish(renderer->commandBuffers);
++	CRVK_Shutdown(renderer);
+ 
+ 	/* Save the pipeline cache to disk */
+ 
+@@ -8542,6 +8573,10 @@
+ 	if (isRenderTarget)
+ 	{
+ 		usageFlags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++		if (levelCount == 1 && CRVK_StorageTarget(renderer, format, width, height))
++		{
++			usageFlags |= VK_IMAGE_USAGE_STORAGE_BIT;
++		}
+ 	}
+ 
+ 	VULKAN_INTERNAL_CreateTexture(
+@@ -8675,6 +8710,7 @@
+ 		}
+ 	}
+ 
++	CRVK_Forget(vulkanTexture);
+ 	/* Queue texture for destruction */
+ 	FNA3D_CommandBuffer_AddDisposeTexture(
+ 		renderer->commandBuffers,
+@@ -10080,6 +10116,8 @@
+ 	texture->image = (VkImage) systexture->texture.vulkan.image;
+ 	texture->view = (VkImageView) systexture->texture.vulkan.view;
+ 	texture->external = 1;
++	texture->crOwner = NULL;
++	texture->crBorrow = NULL;
+ 
+ 	/* unused by external */
+ 	texture->usedRegion = NULL;
+@@ -10710,6 +10748,11 @@
+ 		&commandBuffer->inFlightFence
+ 	);
+ 
++	commandBuffer->crPools = NULL;
++	commandBuffer->crRetired = NULL;
++	commandBuffer->crEpoch = 1;
++	commandBuffer->crSubmitted = 0;
++
+ 	/* Descriptor set tracking */
+ 
+ 	commandBuffer->usedDescriptorSetDataCapacity = 16;
+@@ -10728,6 +10771,7 @@
+ 	VulkanRenderer *renderer = (VulkanRenderer*) driverData;
+ 	VulkanCommandBuffer *commandBuffer = (VulkanCommandBuffer*) handle;
+ 
++	CRVK_Reset(renderer, commandBuffer, 1);
+ 	renderer->vkDestroyFence(
+ 		renderer->logicalDevice,
+ 		commandBuffer->inFlightFence,
+@@ -10779,6 +10823,8 @@
+ 	VulkanCommandBuffer *commandBuffer = (VulkanCommandBuffer*) handle;
+ 	DescriptorSetData *descriptorSetData;
+ 	uint32_t i;
++
++	CRVK_Reset(renderer, commandBuffer, 0);
+ 
+ 	/* Mark used descriptor sets as inactive */
+ 	for (i = 0; i < commandBuffer->usedDescriptorSetDataCount; i += 1)
+@@ -11137,6 +11183,7 @@
+ 	SDL_memset(renderer, '\0', sizeof(VulkanRenderer));
+ 	renderer->debugMode = debugMode;
+ 	renderer->parentDevice = result;
++	renderer->crThread = SDL_ThreadID();
+ 	result->driverData = (FNA3D_Renderer*) renderer;
+ 
+ 	/*
+@@ -11920,6 +11967,8 @@
+ 	return result;
+ }
+ 
++#include "cr_vulkan.inc"
++
+ FNA3D_Driver VulkanDriver = {
+ 	"Vulkan",
+ 	VULKAN_PrepareWindowAttributes,

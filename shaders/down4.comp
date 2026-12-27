@@ -1,0 +1,22 @@
+#version 450
+
+// CelesteGI's Down4: one invocation per destination texel. Match the original
+// row-major FP32 sum and round only when storing the four half channels.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D target;
+layout(push_constant) uniform Parameters { ivec2 sourceSize; } params;
+
+void main() {
+    ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin = dst * 4;
+    if (any(greaterThanEqual(origin, params.sourceSize))) return;
+
+    ivec2 valid = min(ivec2(4), params.sourceSize - origin);
+    precise vec4 sum = vec4(0.0);
+    for (int y = 0; y < valid.y; ++y) {
+        for (int x = 0; x < valid.x; ++x)
+            sum += texelFetch(source, origin + ivec2(x, y), 0);
+    }
+    imageStore(target, dst, sum / float(valid.x * valid.y));
+}

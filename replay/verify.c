@@ -173,6 +173,8 @@ int CR_CheckAttachment(void *user, FNA3D_Device *device, FNA3D_Texture *texture,
         return 0;
     }
     run->seen++;
+    if (run->computeDown4 && (!run->single || info->present - run->first == run->frame) &&
+        !SDL_strcmp(info->name, "Down4")) run->down4Outputs++;
     Sint64 offset = SDL_RWtell(run->references);
     if (offset < 0) return 0;
 

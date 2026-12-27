@@ -1,0 +1,36 @@
+# Serialize actual API calls (including 67 buffer and 4 image dispatches),
+# then replay them without the example, a shader directory or the mod.
+set(trace "${work}/compute.crtrace")
+set(ENV{CELESTERENDER_CAPTURE} "${trace}")
+set(ENV{CELESTERENDER_START} "0")
+set(ENV{CELESTERENDER_FRAMES} "1")
+set(ENV{CELESTERENDER_PASSES} "1")
+set(ENV{CELESTERENDER_MAX_MB} "16")
+run(0 "${compute}" --record)
+file(READ "${trace}/manifest.txt" manifest)
+file(READ "${trace}/passes.csv" passes)
+if(NOT manifest MATCHES "CelesteRender 3\n" OR NOT manifest MATCHES "attachments 5\n"
+   OR NOT passes MATCHES "Down4,5,5,RGBA16F,1,0,compute,"
+   OR NOT passes MATCHES "Down4,1,1,RGBA16F,1,0,compute,")
+    message(FATAL_ERROR "Missing native compute outputs:\n${manifest}\n${passes}")
+endif()
+run(0 "${player}" "${trace}" --out gpu)
+run(0 "${player}" "${trace}" --pass Down4)
+run(0 "${player}" "${trace}" --frames-only)
+run(2 "${player}" "${trace}" --driver OpenGL)
+run(2 "${player}" "${trace}" --compute-down4)
+
+set(ENV{CELESTERENDER_CAPTURE} "${work}/gpu-no-passes.crtrace")
+set(ENV{CELESTERENDER_PASSES} "0")
+run(0 "${compute}" --record)
+run(0 "${player}" "${work}/gpu-no-passes.crtrace")
+run(2 "${player}" "${work}/gpu-no-passes.crtrace" --pass Down4)
+file(SHA256 "${trace}/commands.bin" a)
+file(SHA256 "${work}/gpu-no-passes.crtrace/commands.bin" b)
+if(NOT a STREQUAL b)
+    message(FATAL_ERROR "Diagnostic reads leaked into the compute trace")
+endif()
+
+string(REGEX REPLACE "gpu_ops [0-9]+" "gpu_ops 1" wrong_count "${manifest}")
+file(WRITE "${trace}/manifest.txt" "${wrong_count}")
+run(2 "${player}" "${trace}")

@@ -6,9 +6,11 @@ describes *what* to run at a known point in the game. It never borrows a
 command buffer, submits work behind FNA3D's back or tries to infer game
 semantics from Vulkan calls. Keep the existing FNA ABI and stock Everest.
 
-This is a design, not a list of exports available today. The first backend is
-the pinned Vulkan driver. The [pass verifier](PASS-REPLAY.md) can already
-exercise the graphics path without this extension.
+This document describes the target design, not a list of current exports.
+[Compute ABI 1](COMPUTE.md) implements the first subset on the pinned Vulkan
+driver, including pass-scoped borrows, storage, dispatch and asynchronous
+readback. The [pass verifier](PASS-REPLAY.md) handles both graphics and
+native compute recordings.
 
 ## What is missing?
 

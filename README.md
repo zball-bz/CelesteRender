@@ -4,9 +4,11 @@ An experimental, Vulkan-first rendering project for Celeste on **stock Everest**
 The aim is to keep Celeste, its simulation and existing FNA drawing calls intact
 while giving lighting and capture code access to the same GPU device.
 
-**Status:** the Everest 6662 FNA3D baseline and [render replay](docs/REPLAY.md)
-are available. This is not yet a replacement renderer, an Everest mod or an
-installer. The build uses no game assets and never modifies a Celeste installation.
+**Status:** the Everest 6662 FNA3D baseline, [render replay](docs/REPLAY.md)
+and [Vulkan compute ABI 1](docs/COMPUTE.md) are available. The Down4 example
+works both in replay and from a managed FNA mod. This is not a standalone
+game or an installer. Building it needs no game assets and never modifies
+a Celeste installation.
 
 ## Build the baseline
 
@@ -58,6 +60,15 @@ even if the final frame matches. The default frame-only format still works.
 - [GPU extension proposal](docs/GPU-API.md) — requirements from CelesteGI
   and CelesteRec, ownership, synchronization and fallbacks.
 
+## Vulkan compute
+
+Use `-DCELESTERENDER_COMPUTE=ON` for the extension alone or
+`-DCELESTERENDER_REPLAY=ON` for compute plus capture and verification. The
+default build above stays unchanged. [The API](include/CelesteRender.h)
+uses FNA's device and queue, with sampled/storage images, storage buffers,
+SPIR-V dispatch, copies and fence-backed readback without Present.
+See [building, using and validating Down4](docs/COMPUTE.md).
+
 ## Source pins
 
 - [Everest 6662](https://github.com/EverestAPI/Everest/tree/322fb9e19d890564b997657fe362d8d44b1f338d) uses
@@ -73,8 +84,6 @@ even if the final frame matches. The default frame-only format still works.
 
 ## Next milestone
 
-Run one GI reduction on FNA3D's Vulkan device, record the dispatch and
-compare every output level with the existing graphics pass. The encoder
-front end in [CelesteRec](https://github.com/zball-bz/CelesteRec) additionally
-needs storage buffers and asynchronous readback independent of Present.
-The compute extension is not implemented yet.
+Compare lighting transport kernels against captured linear radiance, and
+add a semantic verifier for the compact, atomically allocated output of the
+[CelesteRec](https://github.com/zball-bz/CelesteRec) encoder front end.

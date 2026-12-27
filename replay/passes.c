@@ -19,7 +19,7 @@ struct CR_Passes {
     void *user;
     Target *live;
     int count, capacity;
-    Uint32 lastId, first, present, ordinal, draws, clears;
+    Uint32 lastId, first, present, ordinal, draws, clears, computeMask;
     FNA3D_RenderTargetBinding bound[4]; /* FNA3D 24.01 MAX_RENDERTARGET_BINDINGS */
     int boundCount, failed;
     char technique[64], lastDraw[64], label[64];
@@ -129,6 +129,13 @@ void CR_Clear(CR_Passes *s, FNA3D_ClearOptions options)
     if (s && (options & FNA3D_CLEAROPTIONS_TARGET)) s->clears++;
 }
 
+void CR_ComputeOutputs(CR_Passes *s, Uint32 mask, Uint32 dispatches)
+{
+    if (!s) return;
+    s->computeMask = mask;
+    s->draws = mask ? dispatches : 0;
+}
+
 CR_Format CR_DescribeFormat(Uint32 format)
 {
     static const CR_Format formats[] = {
@@ -190,7 +197,7 @@ int CR_EndPass(CR_Passes *s, FNA3D_Device *device, Uint64 offset, CR_Boundary bo
         return 0;
     }
     if (boundary == CR_MARKER && (!marker || SDL_strncmp(marker, prefix, sizeof(prefix) - 1))) return 1;
-    if (s->present >= s->first && (s->draws || s->clears)) {
+    if (s->present >= s->first && (s->draws || s->clears || s->computeMask)) {
         CR_Attachment info = {0};
         info.command = offset;
         info.present = s->present;
@@ -202,6 +209,7 @@ int CR_EndPass(CR_Passes *s, FNA3D_Device *device, Uint64 offset, CR_Boundary bo
         copy_name(info.name, *label ? label : (s->draws ? "Draw" : "Clear"));
         Uint32 slots = s->boundCount ? s->boundCount : 1;
         for (info.slot = 0; info.slot < slots; info.slot++) {
+            if (s->computeMask && !(s->computeMask & (1u << info.slot))) continue;
             if (!observe(s, device, &info)) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                     "Pass error: present %u pass %u (%s) slot %u: %s",
@@ -210,9 +218,10 @@ int CR_EndPass(CR_Passes *s, FNA3D_Device *device, Uint64 offset, CR_Boundary bo
             }
         }
     }
-    s->draws = s->clears = 0;
+    s->draws = s->clears = s->computeMask = 0;
     s->lastDraw[0] = 0;
-    copy_name(s->label, boundary == CR_MARKER ? marker + sizeof(prefix) - 1 : NULL);
+    if (boundary == CR_GPU_BEGIN) copy_name(s->label, marker);
+    else copy_name(s->label, boundary == CR_MARKER ? marker + sizeof(prefix) - 1 : NULL);
     if (boundary == CR_RESET) s->boundCount = 0;
     if (boundary == CR_PRESENT) {
         s->present++;
@@ -243,7 +252,7 @@ Uint8 *CR_ReadAttachment(FNA3D_Device *device, FNA3D_Texture *texture, const CR_
 
 int CR_WriteIdentity(SDL_RWops *file, Uint32 first, const CR_Attachment *info, Uint64 dataOffset, int length)
 {
-    static const char *ends[] = { "", "bind", "reset", "present", "marker" };
+    static const char *ends[] = { "", "bind", "reset", "present", "marker", "before_compute", "compute" };
     char row[320];
     int n = snprintf(row, sizeof(row), "%u,%u,%u,%u,%u,%s,%u,%u,%s,%u,%u,%s,%llu,%llu,%d",
         info->present - first, info->present, info->pass, info->slot, info->target, info->name,

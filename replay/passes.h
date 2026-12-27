@@ -6,7 +6,7 @@
 #define CR_MANIFEST_V2 "CelesteRender 2\nfirst %u\nframes %u\nbytes %llu\ncrc32 %08x\n" \
     "attachments %u\npass_bytes %llu\npass_crc32 %08x\n"
 
-typedef enum { CR_BIND = 1, CR_RESET, CR_PRESENT, CR_MARKER } CR_Boundary;
+typedef enum { CR_BIND = 1, CR_RESET, CR_PRESENT, CR_MARKER, CR_GPU_BEGIN, CR_GPU_END } CR_Boundary;
 
 /* A fixed-size, pointer-free v2 record, followed by tightly packed pixels. */
 typedef struct {
@@ -37,6 +37,7 @@ void CR_BindTargets(CR_Passes *state, const FNA3D_RenderTargetBinding *targets, 
 void CR_Technique(CR_Passes *state, const char *name);
 void CR_Draw(CR_Passes *state);
 void CR_Clear(CR_Passes *state, FNA3D_ClearOptions options);
+void CR_ComputeOutputs(CR_Passes *state, Uint32 mask, Uint32 dispatches);
 int CR_EndPass(CR_Passes *state, FNA3D_Device *device, Uint64 offset, CR_Boundary boundary, const char *marker);
 
 CR_Format CR_DescribeFormat(Uint32 format);
