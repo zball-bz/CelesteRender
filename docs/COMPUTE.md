@@ -76,7 +76,9 @@ spirv-val --target-env vulkan1.0 shaders/down4.comp.spv
    `caps.bufferAlignment`. Upload copies caller bytes, fill repeats a 32-bit
    word, and copy rejects in-place operations. Image-to-buffer copy uses
    tightly packed uncompressed texels and an offset aligned to a texel and
-   four bytes. Only initialized ranges are meaningful.
+   four bytes. Round the buffer capacity, not the row pitch, up to a
+   multiple of four (e.g. 5×3 R16F writes 30 bytes into a 32-byte slot).
+   Only initialized ranges are meaningful.
 6. FNA can submit the commands on its next Present. For independent progress,
    allocate readback buffers and copy the desired ranges inside the pass,
    then `Submit` **after** EndPass. Poll or wait on the returned ticket,

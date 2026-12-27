@@ -184,8 +184,11 @@ static CR_Result FNA3DCALL CRVK_CopyImageToBuffer(CR_Context *ctx, CR_Handle src
         Texture_GetBlockSize(image->colorFormat) != 1) return CR_UNSUPPORTED;
     uint32_t texel = Texture_GetFormatSize(image->colorFormat);
     uint64_t bytes = (uint64_t) image->dimensions.width * image->dimensions.height * texel;
-    if (!texel || offset % texel || bytes > UINT32_MAX) return CR_INVALID_ARGUMENT;
-    CR_CHECK(CRVK_Range(target, offset, (uint32_t) bytes, 1));
+    if (!texel || offset % texel || bytes > UINT32_MAX - 3u) return CR_INVALID_ARGUMENT;
+    /* The buffer range is word-aligned; the image itself may end mid-word
+     * (e.g. 5x3 R16F = 30 bytes). Never pad individual image rows. */
+    uint32_t capacity = ((uint32_t) bytes + 3u) & ~3u;
+    CR_CHECK(CRVK_Range(target, offset, capacity, 1));
     VkBufferImageCopy copy = {0};
     copy.bufferOffset = offset;
     copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;

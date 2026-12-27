@@ -159,6 +159,35 @@ static int capture_color(FNA3D_Device *device, CR_ComputeAPI *api)
     return 1;
 }
 
+static int narrow_readback(FNA3D_Device *device, CR_ComputeAPI *api)
+{
+    /* A tightly packed 5x3 R16F image is 30 bytes, but buffer ranges and
+     * the destination offset are aligned to four bytes. No per-row padding. */
+    uint16_t source[15];
+    for (int i = 0; i < 15; i++) source[i] = (uint16_t) (0x3400 + i);
+    FNA3D_Texture *texture = FNA3D_CreateTexture2D(device, FNA3D_SURFACEFORMAT_HALFSINGLE, 5, 3, 1, 0);
+    FNA3D_SetTextureData2D(device, texture, 0, 0, 5, 3, 0, source, sizeof(source));
+    CR_Context *ctx = api->context;
+    CR_Handle image, stage, ticket;
+    OK(api->CreateBuffer(ctx, CR_BUFFER_READBACK, 36, &stage));
+    OK(api->BeginPass(ctx, "fixture.narrow"));
+    OK(api->BorrowTexture(ctx, texture, &image));
+    CHECK(api->CopyImageToBuffer(ctx, image, stage, 2) == CR_INVALID_ARGUMENT);
+    CHECK(api->CopyImageToBuffer(ctx, image, stage, 8) == CR_INVALID_ARGUMENT);
+    OK(api->CopyImageToBuffer(ctx, image, stage, 4));
+    OK(api->EndPass(ctx));
+    FNA3D_AddDisposeTexture(device, texture);
+    OK(api->Submit(ctx, &ticket));
+    OK(api->Wait(ctx, ticket, UINT64_C(5000000000)));
+    const void *data;
+    OK(api->MapReadback(ctx, stage, &data));
+    CHECK(!SDL_memcmp((const uint8_t *) data + 4, source, sizeof(source)));
+    OK(api->UnmapReadback(ctx, stage));
+    OK(api->Release(ctx, stage));
+    OK(api->Release(ctx, ticket));
+    return 1;
+}
+
 static int down4(FNA3D_Device *device, CR_ComputeAPI *api, int w, int h, int direct)
 {
     const FNA3D_SurfaceFormat format = FNA3D_SURFACEFORMAT_HALFVECTOR4;
@@ -231,6 +260,7 @@ static int run(FNA3D_Device *device)
     CHECK(result == CR_WRONG_THREAD);
     CHECK(buffers(&api));
     CHECK(capture_color(device, &api));
+    CHECK(narrow_readback(device, &api));
     CHECK(down4(device, &api, 19, 17, 1));
     CHECK(down4(device, &api, 11, 7, 0));
     CHECK(down4(device, &api, 1, 9, 1));
