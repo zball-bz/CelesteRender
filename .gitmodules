@@ -1,0 +1,4 @@
+[submodule "external/FNA3D"]
+	path = external/FNA3D
+	url = https://github.com/zball-bz/FNA3D.git
+	branch = everest-6662
