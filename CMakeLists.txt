@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(CelesteRender LANGUAGES C)
 
+option(CELESTERENDER_REPLAY "Build the opt-in render capture DLL and replay verifier" OFF)
+
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)
     message(FATAL_ERROR "Use an out-of-source build: cmake -S . -B build")
 endif()
@@ -41,12 +43,7 @@ endforeach()
 # These files are created, not modified, by the headless patches.
 file(REMOVE "${stage}/src/FNA3D_Driver_Headless.c" "${stage}/MojoShader/mojoshader_headless.c")
 
-set(everest_libs "3311fc976af2c8e630eb14d250dcedc516b93df8")
-function(apply_everest_patch dir name sha256)
-    set(patch "${CMAKE_CURRENT_BINARY_DIR}/patches/${name}.patch")
-    file(DOWNLOAD
-        "https://raw.githubusercontent.com/EverestAPI/Everest-libs/${everest_libs}/patches/${name}.patch"
-        "${patch}" EXPECTED_HASH "SHA256=${sha256}" TLS_VERIFY ON TIMEOUT 60)
+function(apply_source_patch dir patch)
     # Inside a checkout, git apply would silently skip paths outside the
     # current subdirectory. Treat each staged tree as a standalone directory.
     execute_process(
@@ -54,6 +51,15 @@ function(apply_everest_patch dir name sha256)
             "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change --whitespace=nowarn "${patch}"
         WORKING_DIRECTORY "${dir}"
         COMMAND_ERROR_IS_FATAL ANY)
+endfunction()
+
+set(everest_libs "3311fc976af2c8e630eb14d250dcedc516b93df8")
+function(apply_everest_patch dir name sha256)
+    set(patch "${CMAKE_CURRENT_BINARY_DIR}/patches/${name}.patch")
+    file(DOWNLOAD
+        "https://raw.githubusercontent.com/EverestAPI/Everest-libs/${everest_libs}/patches/${name}.patch"
+        "${patch}" EXPECTED_HASH "SHA256=${sha256}" TLS_VERIFY ON TIMEOUT 60)
+    apply_source_patch("${dir}" "${patch}")
 endfunction()
 
 apply_everest_patch("${stage}" FNA3D_ExclusiveFullscreen
@@ -69,4 +75,55 @@ endif()
 # The pinned upstream project predates the MSVC runtime selection policy.
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(CELESTERENDER_REPLAY)
+    if(TRACING_SUPPORT)
+        message(FATAL_ERROR "Use CELESTERENDER_REPLAY without upstream TRACING_SUPPORT.")
+    endif()
+    set(replay_patch "${CMAKE_CURRENT_SOURCE_DIR}/patches/render-replay.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${replay_patch}")
+    apply_source_patch("${stage}" "${replay_patch}")
+endif()
 add_subdirectory("${stage}" fna3d)
+
+if(CELESTERENDER_REPLAY)
+    target_sources(FNA3D PRIVATE replay/capture.c replay/frames.c)
+    target_include_directories(FNA3D PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/replay")
+    target_compile_definitions(FNA3D PRIVATE FNA3D_TRACING CR_CAPTURE_LIBRARY)
+
+    add_executable(celesterender-replay replay/main.c replay/frames.c "${stage}/replay/replay.c")
+    get_directory_property(fna_defines DIRECTORY "${stage}" COMPILE_DEFINITIONS)
+    target_compile_definitions(celesterender-replay PRIVATE SDL_MAIN_HANDLED ${fna_defines})
+    target_include_directories(celesterender-replay PRIVATE replay "${stage}/MojoShader")
+    target_link_libraries(celesterender-replay PRIVATE FNA3D SDL2::SDL2)
+    set_target_properties(celesterender-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fna3d")
+    if(WIN32)
+        add_custom_command(TARGET celesterender-replay POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL2::SDL2>"
+                "$<TARGET_FILE_DIR:celesterender-replay>")
+    endif()
+
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(render-fixture tests/trace_fixture.c)
+        target_compile_definitions(render-fixture PRIVATE SDL_MAIN_HANDLED)
+        target_link_libraries(render-fixture PRIVATE FNA3D SDL2::SDL2)
+        set_target_properties(render-fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fna3d")
+        add_test(NAME render_replay COMMAND "${CMAKE_COMMAND}"
+            "-Dplayer=$<TARGET_FILE:celesterender-replay>" "-Dfixture=$<TARGET_FILE:render-fixture>"
+            "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/Testing" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay.cmake")
+        set(CELESTERENDER_TEST_TRACES "" CACHE PATH "Directory of trusted local *.crtrace fixtures")
+        if(CELESTERENDER_TEST_TRACES)
+            file(GLOB fixtures CONFIGURE_DEPENDS "${CELESTERENDER_TEST_TRACES}/*.crtrace")
+            if(NOT fixtures)
+                message(FATAL_ERROR "No *.crtrace fixtures in ${CELESTERENDER_TEST_TRACES}")
+            endif()
+            foreach(trace IN LISTS fixtures)
+                get_filename_component(name "${trace}" NAME)
+                add_test(NAME "replay.${name}" COMMAND celesterender-replay "${trace}")
+                set_tests_properties("replay.${name}" PROPERTIES
+                    RESOURCE_LOCK celesterender_gpu
+                    ENVIRONMENT "FNA3D_VULKAN_PIPELINE_CACHE_FILE_NAME=${CMAKE_CURRENT_BINARY_DIR}/Testing/vk-cache.bin")
+            endforeach()
+        endif()
+    endif()
+endif()

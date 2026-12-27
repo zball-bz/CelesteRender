@@ -1,0 +1,7 @@
+# A short sequence of movement on the first screen of Forsaken City.
+console load 1
+ 150
+  16,R
+  15,R,J
+  15,R
+ 300

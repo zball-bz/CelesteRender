@@ -1,0 +1,2 @@
+# A unified diff uses single spaces on blank context lines.
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

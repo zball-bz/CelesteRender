@@ -4,9 +4,9 @@ An experimental, Vulkan-first rendering project for Celeste on **stock Everest**
 The aim is to keep Celeste, its simulation and existing FNA drawing calls intact
 while giving lighting and capture code access to the same GPU device.
 
-**Status:** this repository builds the FNA3D compatibility baseline for Everest
-6662. It does not yet contain a new renderer, an Everest mod or an installer.
-The build uses no game assets and never modifies a Celeste installation.
+**Status:** the Everest 6662 FNA3D baseline and [render replay](docs/REPLAY.md)
+are available. This is not yet a replacement renderer, an Everest mod or an
+installer. The build uses no game assets and never modifies a Celeste installation.
 
 ## Build the baseline
 
@@ -43,6 +43,14 @@ Then run:
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target FNA3D --parallel 4
 ```
+
+## Render regression testing
+
+Build with `-DCELESTERENDER_REPLAY=ON` to record graphics commands and reference
+frames, then replay them without launching Celeste. The verifier reports the
+first different frame, can write pixel differences and returns a nonzero exit
+code on regressions. See [capture, replay and CTest](docs/REPLAY.md) for a
+Windows 1A example and the cross-platform native capture protocol.
 
 ## Source pins
 

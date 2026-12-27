@@ -2,3 +2,7 @@
 /out/
 /.vs/
 /CMakeUserPresets.json
+/captures/
+*.crtrace/
+FNA3D_Trace.bin
+FNA3D_Vulkan_PipelineCache.blob
