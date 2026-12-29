@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "sky": {
+    "0A": "dawn", "1A": "night", "2A": "night", "3A": "night",
+    "4A": "sunset", "5A": "night", "5B": "night",
+    "6A": "dawn", "6B": "dawn", "7A": "dawn", "8A": "dawn"
+  },
+  "actors": [
+    "Player", "BadelineDummy", "BadelineOldsite", "BirdNPC", "FlutterBird"
+  ],
+  "optics": ["Water"],
+  "special": [
+    "DreamBlock", "DreamMirror", "ResortMirror", "MirrorSurfaces", "TempleMirror",
+    "TempleMirrorPortal", "TemplePortalTorch", "WaterFall", "BigWaterfall",
+    "WaterSurface", "ReflectionTentacles", "StarJumpBlock", "DreamParticle", "NorthernLights",
+    "GlassBlockBg", "LightBeam", "SeekerBarrier", "SeekerBarrierRenderer", "ClutterSwitch",
+    "ClutterDoor", "ClutterBlock", "ClutterBlockBase", "BadelineBoost", "Bumper",
+    "FinalBoss", "FinalBossBeam", "FinalBossShot", "FinalBossMovingBlock", "AngryOshiro",
+    "DustEdges", "DustStaticSpinner", "DustRotateSpinner", "DustTrackSpinner", "TempleGate",
+    "CrushBlock", "MoveBlock", "SwapBlock", "SwitchGate", "CassetteBlock", "ZipMover",
+    "Cloud", "SummitCloud", "Bonfire", "CrystalStaticSpinner", "Booster", "Refill",
+    "TouchSwitch", "FlyFeather", "Key", "TheoCrystal", "Torch", "Lamp", "ResortLantern",
+    "ZipMoverPathRenderer", "Spring", "HeartGem", "Cassette", "Seeker", "TempleEye"
+  ],
+  "passThrough": [
+    "ParticleSystem", "TrailManager", "ConfettiRenderer", "SlashFx", "AbsorbOrb", "Fader",
+    "Snapshot", "SpeedRing", "StrawberryPoints", "Streaks", "ForegroundDebris", "Debris",
+    "FloatingDebris", "Hahaha", "GrabbyIcon", "AscendManager", "FormationBackdrop"
+  ],
+  "noSurface": [
+    "SelectedAreaEntity", "SoundEmitter", "InteractTrigger", "SoundSourceEntity", "WindController",
+    "Killbox", "TempleEndingMusicHandler", "CS05_Entrance", "CS08_EnterDoor", "CS06_StarJumpEnd",
+    "SeekerEffectsController", "StarJumpController", "BlockField", "Solid"
+  ],
+  "notes": {
+    "DreamBlock": "区分可穿越、休眠与内部星点；轮廓和光学遮挡不可共用碰撞盒。",
+    "DreamMirror": "反射 RT 没有 atlas 像素归属；按破镜前后分别检查。",
+    "MirrorSurfaces": "对照真实镜面 RT 验证边界与镜中角色，禁止从最终颜色推断。",
+    "DustEdges": "单独识别尘怪边缘渲染目标，检查清理前后与遮挡。",
+    "StarJumpBlock": "独立取出星空渲染目标，分开透射、发光和外框。",
+    "NorthernLights": "从极光渲染目标构造背景 E 和天空入射，不能用屏幕亮度代替。",
+    "Booster": "分开红绿泡泡，检查吸入、消失、恢复时 E 和 Q 的对应关系。",
+    "Refill": "检查拾取与冷却：只保留空框，不能残留投光和遮挡。",
+    "CrystalStaticSpinner": "区分晶体本体、尖刺轮廓和边缘高光，不要把高光直接当灯。",
+    "ClutterBlock": "对照清理标志，检查移除后是否仍阻挡光线。",
+    "WaterFall": "分离落水薄层，和实际水面分别处理。",
+    "Bonfire": "按点燃状态和火焰动画建立中心 E、外投光 Q。"
+  }
+}

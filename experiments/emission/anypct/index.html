@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>材质审阅 · CelesteRender</title>
+  <link rel="stylesheet" href="review.css">
+  <script src="review.js" defer></script>
+  <script src="catalog.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg viewBox="0 0 32 30" width="29" height="28" aria-hidden="true">
+      <path fill="#79e0bd" d="M1 16h4v-5h4V6h4V2h4v5h4v5h4v4h5v4H1z"/>
+      <path fill="#101517" d="M6 17l8-9 5 7-4-1-3 3z"/>
+      <path stroke="#7993b1" stroke-width="3" fill="none" d="M2 24h28M8 29h16"/>
+    </svg><div>CelesteRender<small>ANY% · MATERIAL REVIEW</small></div></div>
+    <nav aria-label="主视图">
+      <button data-tab="room" class="active">逐房审阅</button>
+      <button data-tab="library">材质库</button>
+      <button data-tab="issues">问题清单</button>
+      <button data-tab="coverage">路线覆盖</button>
+    </nav>
+    <div class="actions">
+      <span id="progress"></span>
+      <button id="import">导入</button><input type="file" id="jsonInput" accept=".json" hidden>
+      <button id="export">导出审阅</button>
+      <button id="help" title="说明和快捷键" aria-label="说明和快捷键">?</button>
+    </div>
+  </header>
+  <div id="notice" role="alert" hidden></div>
+  <main id="room" class="workspace">
+    <aside>
+      <div class="search">
+        <input id="searchRoom" aria-label="搜索房间、图集、实体或材质" placeholder="房间、实体、材质键、图集路径…" type="search">
+        <div id="chapters" class="chapters"></div>
+        <div class="between"><select id="roomFilter" aria-label="房间筛选">
+          <option value="">全部访问</option><option value="world">只看关卡</option><option value="risk">暗部候选</option>
+          <option value="tile">缺 HRT</option><option value="wet">水体入镜</option>
+          <option value="again">重复进入</option><option value="todo">未审阅</option>
+          <option value="flag">已标记</option><option value="done">已核验</option>
+        </select><span id="roomCount" class="minor"></span></div>
+      </div>
+      <div id="roomList" class="scroll" aria-label="按路线顺序排列的房间"></div>
+    </aside>
+    <section class="work">
+      <div id="roomHeader" class="between"><span>正在读取本地清单…</span></div>
+      <div class="toolbar">
+        <div class="group" id="layouts"><button data-mode="dual">并排</button><button data-mode="split">划分</button><button data-mode="single">单图</button></div>
+        <select aria-label="左侧对照层" id="leftView"></select>
+        <select aria-label="主诊断层" id="view"></select>
+        <button id="toggleLight" aria-pressed="false" title="青色圈为 VertexLight，琥珀色十字为 BloomPoint">光源点</button>
+        <button id="expand" title="隐藏侧栏 (Z)">放大</button>
+      </div>
+      <div id="pictures" class="dual">
+        <figure id="first"><figcaption id="captionA"></figcaption><canvas id="a" width="320" height="180"></canvas></figure>
+        <figure><figcaption id="captionB"></figcaption><canvas id="b" width="320" height="180" aria-label="查看像素信息，点击锁定资产"></canvas></figure>
+      </div>
+      <div id="pixel" class="pixel">在诊断图上移动查看像素归属，点击锁定资产。</div>
+      <div id="transport" class="transport">
+        <button id="prior" aria-label="上一个采样">‹</button><button id="play" aria-label="播放或暂停">▶</button><button id="next" aria-label="下一个采样">›</button>
+        <select id="speed" aria-label="播放速度"><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        <div class="scrub"><div id="markers"></div><input id="seek" type="range" min="0" max="0" value="0" aria-label="采样位置"></div>
+        <span id="frameNumber"></span>
+        <label class="frame">TAS <input type="number" id="frameJump" min="0" aria-label="跳到本次访问内最近的 TAS 帧"></label>
+      </div>
+      <div id="facts" class="facts"></div>
+      <div id="inspection" class="inspect"></div>
+      <section class="detail">
+        <div id="tabs" class="detailTabs">
+          <button data-pane="problems">本段问题</button>
+          <button data-pane="assets">资产与材质</button>
+          <button data-pane="lights">实体与光源</button>
+          <button data-pane="events">状态变化</button>
+          <button data-pane="notes">审阅记录</button>
+        </div>
+        <div id="details"></div>
+      </section>
+    </section>
+  </main>
+  <main id="library" class="wide" hidden>
+    <div class="between"><div><h1>统一材质库</h1><p>按材质键归并场景绑定。点击名称查看参数、图集路径和全部关联房间。</p></div>
+      <a href="registry.json" download>导出登记表 ↗</a></div>
+    <div class="toolbar">
+      <input type="search" id="matSearch" placeholder="键、名称、对象、图集路径…" aria-label="搜索材质库">
+      <select id="matKind" aria-label="材质类别"></select>
+      <select id="matStatus" aria-label="参数状态"></select>
+      <select id="matArea" aria-label="涉及章节"></select>
+      <span class="minor" id="matCount"></span>
+    </div>
+    <div id="matList"></div>
+  </main>
+  <main id="issues" class="wide" hidden>
+    <div class="between"><div><h1>问题清单</h1><p>按共享材质或光源归并。展开后可以跳到每次出现的位置。</p></div>
+    <a href="missing.csv" download>下载 CSV ↗</a></div>
+    <div class="toolbar">
+      <input type="search" id="issueSearch" placeholder="搜索名称、材质键、原因或房间…" aria-label="搜索问题">
+      <select id="priority" aria-label="优先级"><option value="">全部优先级</option><option>P0</option><option>P1</option><option>P2</option></select>
+      <select id="kind" aria-label="问题类型"></select><select id="area" aria-label="章节"></select>
+      <select id="reviewed" aria-label="问题状态"><option value="">全部状态</option><option value="todo">待核验</option><option value="flag">需修改</option><option value="done">已核验</option></select>
+      <span id="issueCount" class="minor"></span>
+    </div>
+    <div id="issueList"></div>
+  </main>
+  <main id="coverage" class="wide" hidden></main>
+  <dialog id="guide">
+    <div class="between"><h2>审阅说明</h2><form method="dialog"><button>关闭</button></form></div>
+    <p>这是采样审阅台，不是成片。原画来自最终画面，GI 来自同一更新的未打光层，以 Vulkan PS-RHRC 和 HDR 相机重算。未套用原生缩放、HUD、擦除、前景混合与最终调色，特殊过场可能完全不同。幕间只提供原图。</p>
+    <p>原图右侧的诊断层使用 320×180 世界视口。ID 是逐层最后命中的可追溯精灵，不是最终可见性真值。透明混合、独立渲染目标和三角网格要结合提交列表与水域检查。遮挡使用瓦片和活动碰撞框，天空用几何开口与实验天空参数。</p>
+    <p>通常每 8 个实际输入步采样，菜单每 24 步；房间、转场、调色、会话标志等改变会加样。播放依输入步差，以 60 Hz 为时间基准，不插帧。红线是暗部风险，绿色是状态事件。点击锁定资产，青绿色标出掩码；打开光源点后，青色圈是 VertexLight，金色十字是 BloomPoint。</p>
+    <p>问题、房间批注及修复前基准保存在当前浏览器的本地存储。请导出 JSON 备份或跨浏览器转移。基准引用同一采集包里的旧版本，不捏造修复后图像。</p>
+    <div class="keys"><span><kbd>Space</kbd> 播放 / 暂停</span><span><kbd>←</kbd> <kbd>→</kbd> 前后采样</span>
+      <span><kbd>[</kbd> <kbd>]</kbd> 上下个房间</span><span><kbd>C</kbd> 切换布局</span><span><kbd>Z</kbd> 放大</span>
+      <span><kbd>L</kbd> 光源标记</span><span><kbd>Esc</kbd> 取消选择</span><span><kbd>?</kbd> 本说明</span></div>
+  </dialog>
+</body>
+</html>

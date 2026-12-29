@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <PathMap>$(MSBuildProjectDirectory)=AnyReview</PathMap>
+  </PropertyGroup>
+  <!-- No install target: the launcher copies only this assembly to its private rig. -->
+  <ItemGroup>
+    <Reference Include="$(Game)/Celeste.dll" Private="false"/>
+    <Reference Include="$(Game)/MMHOOK_Celeste.dll" Private="false"/>
+    <Reference Include="$(Game)/FNA.dll" Private="false"/>
+    <Reference Include="$(Game)/MonoMod.RuntimeDetour.dll" Private="false"/>
+    <Reference Include="$(Game)/MonoMod.Utils.dll" Private="false"/>
+    <Reference Include="$(Game)/Mono.Cecil.dll" Private="false"/>
+  </ItemGroup>
+</Project>
