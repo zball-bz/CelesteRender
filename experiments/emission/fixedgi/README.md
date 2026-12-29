@@ -49,6 +49,10 @@ for _, _, view, fields, ticks in run([f], repeats=5):
 
 `body` 是内禀体发射；`emission` 在体内是分布式光片、在界面上是表面辐亮度。前者为每单位长度的源，后者由指定的距离响应归一化。两者均为线性 RGB，不从最终亮度、bloom 或 UI 取色。折射层由可选的 `InterfaceField` 指定，参见 `verify.py`。区域编号只表示折射介质连通性，不参与光源可见性判断。
 
+## 核显实验档
+
+[核显实验说明](igpu/README.md) 介绍可选的 `igpu-exact`、`igpu` 和 `igpu-low`。它们仅接收原生材质，不改变上面的默认档位或原有四档对照。完整构建后可运行 `python3 -B igpu_check.py` 和 `python3 -B igpu_bench.py --pad 64 --guard 40 --repeats 31`。需要保留原版数值时应先检查 `igpu-exact` 的逐位比较。后两个档位的角度离散是近似算法。
+
 ## 实录回放
 
 本机需有 `build/sky-hrc`、`build/ridge-light`、`build/water-6a`、FlatLight/Core 捕获、SciPy、Pillow。完整对照需上一轮控制组的可执行文件与数据；视频另需 FFmpeg 和 ffprobe。

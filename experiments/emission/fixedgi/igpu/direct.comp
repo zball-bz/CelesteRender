@@ -1,0 +1,362 @@
+#version 450
+// Fixed positive/negative octant sweeps. Every texel participates in all
+// directions. The recurrence crosses the full padded material domain.
+#include "optics.glsl"
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+struct Surface {
+    uvec4 lobes0, lobes1, optics;
+};
+#ifdef PREPARE
+layout(std430, binding = 1) readonly buffer Atlas {
+    int data[];
+}
+atlas;
+layout(std430, binding = 2) writeonly buffer Properties {
+    Surface data[];
+}
+prop;
+layout(std430, binding = 3) writeonly buffer Carry {
+    vec4 data[];
+}
+carry;
+#elif defined(COMBINE)
+layout(std430, binding = 1) readonly buffer Bins {
+    uvec2 data[];
+}
+bins;
+layout(std430, binding = 2) writeonly buffer Fields {
+    vec4 data[];
+}
+field;
+#else
+layout(std430, binding = 1) readonly buffer Properties {
+    Surface data[];
+}
+prop;
+layout(std430, binding = 2) buffer Carry {
+    vec4 data[];
+}
+carry;
+layout(std430, binding = 3) writeonly buffer Bins {
+    uvec2 data[];
+}
+bins;
+#endif
+layout(push_constant) uniform Params {
+    int col, pad, guard, samples;
+}
+pc;
+#define W (320 + 2 * pc.pad)
+#define H (180 + 2 * pc.pad)
+#define VW (320 + 2 * pc.guard)
+#define VH (180 + 2 * pc.guard)
+#define N (VW * VH)
+const float PI = 3.141592653589793;
+// Two carry buffers, eight octants, at most four ordinates per octant,
+// five vec4 states and 512 rows. The angle table follows this range.
+const int LUT = 2 * 8 * 512 * 4 * 5;
+const int SURF = 4;
+
+// Fractions of an octant. The weights partition [0,1], and each node
+// lies inside its own bin. Fixed quadrature balances the near-field
+// cell response and the radial tail of an isolated volume source.
+#ifndef COMBINE
+#if ANGLES == 4
+const vec4 nodes = vec4(.065, .295, .605, .905);
+const vec4 widths = vec4(.16, .275, .30, .265);
+const vec4 spread = vec4(.075, .075, .075, .19);
+const float exchange = .0115, detectorSlope = .17;
+#else
+const vec2 nodes = vec2(.19, .805);
+const vec2 widths = vec2(.46, .54);
+const vec2 spread = vec2(.205, .245);
+const float exchange = .0175, detectorSlope = .115;
+#endif
+#endif
+#ifdef PREPARE
+layout(local_size_x = 128) in;
+bool freeFace(ivec2 pos) {
+    if (pos.x < 0 || pos.y < 0 || pos.x >= W || pos.y >= H)
+        return false;
+    return !boundary(grid.cells[atGrid(pos + 96 - pc.pad)]);
+}
+vec3 directed(int i, int face, int order) {
+    // During preparation pc.col is the plane stride, zero for an
+    // unprojected native frame. No stale projection can be read.
+    int pitch = pc.col;
+    int o = (order * 5 + face) * 3 * pitch + i;
+    float factor = grid.world.volume[order];
+    return vec3(atlas.data[o], atlas.data[o + pitch], atlas.data[o + 2 * pitch]) *
+           (factor == 0. ? 0. : 2. * PI * grid.world.units.x * grid.world.units.y / factor);
+}
+void prepareAngle(int id) {
+    int b = id / pc.samples, d = id % pc.samples;
+    float phi = nodes[d] * PI * .25;
+    float origin = 0.;
+    for (int i = 0; i < d; ++i)
+        origin += widths[i];
+    float c = cos(phi), s = sin(phi);
+    float sx = (b & 2) == 0 ? 1. : -1., sy = (b & 1) == 0 ? 1. : -1.;
+    // Average the narrow skylight over the angular cell. A midpoint
+    // alone can miss a cos^64 aperture between two ordinates.
+    float peak = 0.;
+    for (int k = 0; k < 64; k++) {
+        float f = (origin + widths[d] * (float(k) + .5) / 64.) * PI * .25;
+        vec2 dir = vec2(-sx * cos(f), sy * sin(f));
+        if (b >= 4)
+            dir = dir.yx;
+        peak += pow(max(0., dot(dir, grid.world.direction.xy)), grid.world.direction.z);
+    }
+    peak *= grid.world.direction.w / 64.;
+    vec3 sky = grid.world.dome.rgb + grid.world.lobe.rgb * peak +
+               grid.world.gradient.rgb * (b >= 4 ? -sx * c : sy * s);
+    carry.data[LUT + 2 * id] = vec4(sky, peak);
+    carry.data[LUT + 2 * id + 1] = vec4(c, s, s / c, .5 / c);
+
+    // Symmetric exchange in projected flux between adjacent bins in the
+    // same octant. An endpoint exchanges with itself on its outer side.
+    int l = max(d - 1, 0), r = min(d + 1, pc.samples - 1);
+    float cap = widths[d] * c;
+    float a = exchange * min(1., widths[l] * cos(nodes[l] * PI * .25) / cap);
+    float z = exchange * min(1., widths[r] * cos(nodes[r] * PI * .25) / cap);
+    carry.data[LUT + 64 + id] = vec4(a, z, widths[d] * float(pc.samples), spread[d]);
+}
+void main() {
+    int id = int(gl_GlobalInvocationID.x);
+    if (id < pc.samples * 8)
+        prepareAngle(id);
+    if (id >= W * H)
+        return;
+    ivec2 p = ivec2(id % W, id / W);
+    int i = atGrid(p + 96 - pc.pad);
+    // Native lobes use a common volume spectrum in material.py. Recover
+    // the best conditioned coefficient before repacking all four faces.
+    int j = 0;
+    for (int k = 1; k < 4; k++)
+        if (abs(grid.world.volume[k]) > abs(grid.world.volume[j]))
+            j = k;
+    Surface u;
+    u.lobes0 = uvec4(pack4(vec4(directed(i, 1, j), 0.)), pack4(vec4(directed(i, 2, j), 0.)));
+    u.lobes1 = uvec4(pack4(vec4(directed(i, 3, j), 0.)), pack4(vec4(directed(i, 4, j), 0.)));
+    vec4 m = unpack4(grid.cells[i].medium);
+    uint mask = uint(freeFace(p + ivec2(1, 0))) | (uint(freeFace(p - ivec2(1, 0))) << 1u) |
+                (uint(freeFace(p + ivec2(0, 1))) << 2u) | (uint(freeFace(p - ivec2(0, 1))) << 3u);
+    vec3 tr = sqrt(min(vec3(1.), max(0., m.w) * exp(min(m.rgb, vec3(60.)))));
+    // Let a lateral filter act within a continuous translucent sheet.
+    // The adjacent sample in each direction has to be transmissive too.
+    ivec2 lo = ivec2(96 - pc.pad), hi = lo + ivec2(W - 1, H - 1);
+    ivec2 a0 = lo + p;
+    bool h0 = m.w > 0. &&
+              all(equal(grid.cells[atGrid(max(lo, a0 - ivec2(1, 0)))].medium, grid.cells[i].medium)) &&
+              all(equal(grid.cells[atGrid(min(hi, a0 + ivec2(1, 0)))].medium, grid.cells[i].medium));
+    bool h1 = m.w > 0. &&
+              all(equal(grid.cells[atGrid(max(lo, a0 - ivec2(0, 1)))].medium, grid.cells[i].medium)) &&
+              all(equal(grid.cells[atGrid(min(hi, a0 + ivec2(0, 1)))].medium, grid.cells[i].medium));
+    u.optics = uvec4(pack4(vec4(tr, tr.g)), mask, uint(h0) | (uint(h1) << 1u));
+    prop.data[id] = u;
+}
+#elif defined(COMBINE)
+layout(local_size_x = 128) in;
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= N)
+        return;
+    // Only clamp after combining all signed spectral contributions.
+    vec4 mean = vec4(0.), offset = vec4(0.), F[4];
+    for (int k = 0; k < 4; k++)
+        F[k] = vec4(0.);
+    for (int b = 0; b < 8; b++) {
+        int base = b * SURF * N + i;
+        mean += unpack4(bins.data[base]);
+        int a = (b & 2) == 0 ? 1 : 0, t = (b & 1) == 0 ? 0 : 1;
+        F[(b < 4 ? 0 : 2) + a] += unpack4(bins.data[base + N]);
+        F[(b < 4 ? 2 : 0) + t] += unpack4(bins.data[base + 2 * N]);
+        offset += unpack4(bins.data[base + 3 * N]);
+    }
+    float weight = grid.world.units.x / (8. * float(pc.samples));
+    field.data[2 * P + i] = max(vec4(0.), mean * weight);
+    for (int k = 0; k < 4; k++)
+        field.data[2 * P + (1 + k) * N + i] = max(vec4(0.), (F[k] * PI - offset) * weight);
+}
+#else
+layout(local_size_x = 64, local_size_y = ANGLES) in;
+const int C = 64, K = ANGLES, STEP = DEPTH, L = C * K, ROWS = C - 2 * STEP;
+const int A = 5, STRIDE = 8 * 512 * K * A;
+shared vec4 edge[L * A];
+shared vec4 through[L];
+#if ANGLES == 4
+// Reconstruct the two cosine moments in the reduction so the complete
+// 32-direction workgroup fits 32 KiB including the transmission gate.
+shared vec4 integrated[L * 2];
+#else
+shared vec4 integrated[L * SURF];
+#endif
+// Two complex exponentials share one vec4. The fourth components of
+// the first two RGB states simultaneously carry the two coating poles.
+vec4 product(vec4 p, vec4 q) {
+    return p.xxzz * q + p.yyww * vec4(-q.y, q.x, -q.w, q.z);
+}
+vec4 phasorStep(float sigma, float length, out vec4 gain) {
+    vec4 k = grid.world.units.z * vec4(.05251833, .03912960, .03766381, .12291409);
+    k.xz += sigma;
+    vec4 a = exp(-k.xxzz * length) *
+             vec4(cos(k.y * length), -sin(k.y * length), cos(k.w * length), -sin(k.w * length));
+    vec4 inv = vec4(k.x, -k.y, k.z, -k.w) / max(vec4(1.e-20), k.xxzz * k.xxzz + k.yyww * k.yyww);
+    gain = product(vec4(1., 0., 1., 0.) - a, inv);
+    return a;
+}
+bool side(uint mask, int k) {
+    return (mask & (1u << uint(k))) != 0u;
+}
+void main() {
+    int b = int(gl_WorkGroupID.z), j = int(gl_LocalInvocationID.x), d = int(gl_LocalInvocationID.y);
+    bool tr = b >= 4;
+    ivec2 extent = tr ? ivec2(H, W) : ivec2(W, H);
+    int base = int(gl_WorkGroupID.x) * ROWS;
+    if (base >= extent.y || pc.col >= extent.x)
+        return;
+    // Only forward taps [0,1,2] are permitted. Each strip needs two
+    // upper halo rows per step. Only owned rows write output and carry.
+    int r = base + j, lane = d * C + j;
+    bool valid = r < extent.y, writeRow = valid && j < ROWS;
+    int a = (b & 2) == 0 ? 0 : 1, t = (b & 1) == 0 ? 1 : 0;
+    int major = (tr ? 2 : 0) + a, minor = (tr ? 0 : 2) + t;
+    vec4 sky = carry.data[LUT + 2 * (b * K + d)];
+    vec4 dir = carry.data[LUT + 2 * (b * K + d) + 1];
+    vec4 weights = carry.data[LUT + 64 + b * K + d];
+    float c = dir.x, s = dir.y, sl = dir.z, delta = dir.w;
+    int pp = (pc.col / STEP) & 1;
+    int chunk = (b * K + d) * 512 * A + r;
+    // left[0..3] are the four RGB distance orders, left[4] the phasors.
+    vec4 left[A];
+    for (int k = 0; k < A; k++)
+        left[k] = valid && pc.col > 0 ? carry.data[pp * STRIDE + chunk + k * 512] : vec4(0.);
+    for (int z = 0; z < STEP; z++) {
+        int u = pc.col + z;
+        ivec2 p = ivec2(a == 0 ? u : extent.x - 1 - u, t == 1 ? r : extent.y - 1 - r);
+        if (tr)
+            p = p.yx;
+        bool live = valid && u < extent.x;
+        ivec2 coord = clamp(p, ivec2(0), ivec2(W - 1, H - 1));
+        Material m = grid.cells[atGrid(coord + 96 - pc.pad)];
+        Surface mat = prop.data[coord.y * W + coord.x];
+        uvec4 ua = tr ? mat.lobes1 : mat.lobes0, ub = tr ? mat.lobes0 : mat.lobes1;
+        vec3 la = unpack4(a == 0 ? ua.xy : ua.zw).xyz;
+        vec3 lb = unpack4(t == 0 ? ub.xy : ub.zw).xyz;
+        vec4 med = unpack4(m.medium), em = unpack4(m.emission), body = unpack4(m.body);
+        vec4 sigma = med.xyzy;
+        bool wall = med.w >= 0.;
+        vec3 source = (body.xyz + c * la + s * lb) * float(!wall);
+        vec3 dist = em.xyz * float(!wall) + sky.xyz * tail(m.response);
+        uint mask = mat.optics.z;
+        vec4 tau = unpack4(mat.optics.xy);
+        vec4 enter = (wall && side(mask, major ^ 1)) ? tau : vec4(1.);
+        vec4 across = (wall && side(mask, minor ^ 1)) ? tau : vec4(1.);
+        vec4 leave = (wall && side(mask, major)) ? tau : vec4(1.);
+        vec4 exitY = (wall && side(mask, minor)) ? tau : vec4(1.);
+        float enable = float(live && med.w != 0.);
+        float forward = float(live && wall && side(mask, major));
+        float lower = float(live && wall && side(mask, minor));
+        const vec4 coat = vec4(1.12554, -.91489, 0., 0.);
+        const vec4 pole = vec4(.0075, .2, 1., 1.);
+        vec4 mid[4], gain[4], stepT[4];
+        vec4 center = vec4(0.);
+        for (int k = 0; k < 4; k++) {
+            float rho = grid.world.rates[k], v = grid.world.volume[k], w = grid.world.diffuse[k] * rho;
+            vec4 mu = sigma + vec4(vec3(rho), pole[k]);
+            stepT[k] = exp(-mu * delta);
+            vec4 light = vec4(source * v + dist * w, em.w * coat[k] * float(!wall));
+            gain[k] = light * (1. - stepT[k]) / mu;
+            mid[k] = stepT[k] * left[k] * enter + gain[k];
+
+            vec4 surface = vec4(em.xyz * grid.world.boundary[k] + lb * v, em.w * coat[k]);
+            // The incident field is blocked by an opaque interface.
+            // Its own aperture and surface emission still leave the face.
+            edge[k * L + lane] =
+                stepT[k] * left[k] * enter * exitY * enable + gain[k] * float(live) + surface * lower;
+        }
+        vec4 beamGain;
+        vec4 rotate = phasorStep(sigma.y, delta, beamGain);
+        beamGain *= body.w;
+        vec4 beam = product(left[4], rotate) * enter.g + beamGain;
+        edge[4 * L + lane] =
+            product(left[4], rotate) * (enter.g * exitY.g * enable) + beamGain * float(live);
+        vec4 coeff = grid.world.units.z * vec4(-.06033044, -.21307163, .05573410, .04492184);
+        // The wider stencil uses the intervening medium's attenuation,
+        // and never reaches across a discontinuous or opaque sheet.
+        through[lane] = stepT[0] * stepT[0];
+        bool openUp = side(mask, minor ^ 1);
+        bool sheet = side(mat.optics.w, minor >> 1);
+        float blur = weights.w * sl * float((!wall && openUp) || sheet);
+        float lateral = side(mask, major ^ 1) ? .38 - detectorSlope * sl : 0.;
+        center = grid.world.key * (sky.w * dot(beam, coeff));
+        vec4 correction = vec4(0.);
+        barrier();
+        // Only halo lanes reach a clamped index. Data there cannot
+        // propagate to the owned rows before this strip ends.
+        int from = min(lane + 1, L - 1);
+        for (int k = 0; k < 4; k++) {
+            vec4 up = edge[k * L + from] * across;
+            vec4 next = mix(mid[k], up, sl);
+            // A second difference broadens the angular cell without
+            // changing its zeroth or first transverse moment. In particular
+            // a one-sided emitter cannot move into the opposite half-plane.
+            vec4 far = edge[k * L + min(lane + 2, L - 1)];
+            next += blur * through[from] * (mid[k] + far - 2. * up);
+            if (k < 2) {
+                vec4 prevAngle = edge[k * L + max(0, d - 1) * C + j];
+                vec4 nextAngle = edge[k * L + min(K - 1, d + 1) * C + j];
+                next += float(!wall || sheet) *
+                        (weights.x * (prevAngle - mid[k]) + weights.y * (nextAngle - mid[k]));
+            }
+            vec4 detected = mix(mid[k], up, lateral);
+            center += detected;
+            if (k == 3)
+                correction = vec4(detected.rgb * grid.world.units.w * float(!wall) * weights.z, 0.);
+            vec4 surface =
+                vec4(em.xyz * grid.world.boundary[k] + la * grid.world.volume[k], em.w * coat[k]);
+            left[k] = stepT[k] * next * leave * enable + gain[k] * float(live) + surface * forward;
+        }
+        vec4 incoming = mix(beam, edge[4 * L + from] * across.g, sl);
+        left[4] = product(incoming, rotate) * (leave.g * enable) + beamGain * float(live);
+        center *= float(!wall) * weights.z;
+#if ANGLES == 4
+        integrated[lane] = center;
+        integrated[L + lane] = correction;
+#else
+        integrated[lane] = center;
+        integrated[L + lane] = (center + correction) * c;
+        integrated[2 * L + lane] = (center + correction) * s;
+        integrated[3 * L + lane] = correction;
+#endif
+        barrier();
+        ivec2 q = p - (pc.pad - pc.guard);
+        if (d == 0 && writeRow && live && q.x >= 0 && q.x < VW && q.y >= 0 && q.y < VH) {
+            int off = b * SURF * N + q.y * VW + q.x;
+            for (int k = 0; k < SURF; k++) {
+                vec4 v = vec4(0.);
+                for (int a0 = 0; a0 < K; a0++) {
+#if ANGLES == 4
+                    float ang = nodes[a0] * PI * .25;
+                    vec4 val = integrated[j + a0 * C], corr = integrated[L + j + a0 * C];
+                    v += k == 0   ? val
+                         : k == 1 ? (val + corr) * cos(ang)
+                         : k == 2 ? (val + corr) * sin(ang)
+                                  : corr;
+#else
+                    v += integrated[k * L + j + a0 * C];
+#endif
+                }
+                bins.data[off + k * N] = pack4(v / grid.world.units.x);
+            }
+        }
+    }
+    if (writeRow)
+        for (int k = 0; k < A; k++)
+            carry.data[(1 - pp) * STRIDE + chunk + k * 512] = left[k];
+}
+#endif

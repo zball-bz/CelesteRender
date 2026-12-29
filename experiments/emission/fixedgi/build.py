@@ -95,6 +95,26 @@ def transport():
     shader("packed-tile", source, ["LEAF=1", "PACKED=1", "TILE_X=1"])
 
 
+def igpu():
+    """Opt-in native pipelines. No change to the control shaders."""
+    for part in ("classify", "interface", "receiver", "prepare"):
+        shader("igpu-" + part, read(HERE / (part + ".comp")), ["IGPU=1"])
+    shader("igpu-line", read(HERE / "igpu/line.comp"))
+    bounce = read(HERE / "igpu/bounce.comp")
+    shader("igpu-bounce8", bounce, ["ANGLES=1"])
+    shader("igpu-bounce16", bounce, ["ANGLES=2"])
+    source = read(HERE / "transport.comp")
+    flags = ["IGPU=1", "PACKED=1"]
+    shader("igpu-leaf", source, [*flags, "LEAF=1"])
+    shader("igpu-tile", source, [*flags, "LEAF=1", "TILE_X=1"])
+    shader("igpu-receive", source, [*flags, "RECEIVE=1"])
+    direct = read(HERE / "igpu/direct.comp")
+    for angles, step in ((4, 10), (2, 16)):
+        shader(f"igpu-optics{8 * angles}", direct, ["PREPARE=1", f"ANGLES={angles}"])
+        shader(f"igpu-direct{8 * angles}", direct, [f"ANGLES={angles}", f"DEPTH={step}"])
+    shader("igpu-reduce", direct, ["COMBINE=1"])
+
+
 def columns():
     shader("prepare", read(HERE / "prepare.comp"))
     shader("columns", read(HERE / "sweep.comp"))
@@ -111,6 +131,7 @@ if __name__ == "__main__":
         "line",
         "receiver",
         "interface",
+        "igpu",
     ]:
         if task == "host":
             host()
@@ -122,6 +143,8 @@ if __name__ == "__main__":
             transport()
         elif task == "columns":
             columns()
+        elif task == "igpu":
+            igpu()
         elif task in ("classify", "line", "receiver", "interface"):
             shader(task, read(HERE / (task + ".comp")))
         else:

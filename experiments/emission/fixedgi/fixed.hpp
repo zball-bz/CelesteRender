@@ -2,13 +2,18 @@
 // of the incident and diffuse fields. No pass count depends on a scene flag.
 struct Fixed : Profile {
     using Profile::Profile;
-    ID project{};
+    struct Detector {
+        ID classify{}, scan{}, shade{}, project{};
+        bool padded{};
+    };
+    Detector detector{};
     Buf interfaces{};
     ID prepass{}, columns{}, spread{};
-    ID classify{}, scan{}, shade{}, fit{}, scale{}, splat{}, catalog{}, angular{};
+    ID fit{}, scale{}, splat{}, catalog{}, angular{};
     struct Kernels {
         ID leaf, rise, terminal, narrow, expand, fall, receive;
         ID tileX{};
+        bool nativeAtlas{};
     };
     Kernels baseline{}, packed{};
     Buf directions{}, hits{}, basis{}, coeff{}, sources{}, grid{}, cones{};
@@ -22,18 +27,25 @@ struct Fixed : Profile {
             kernel(prefix + "receive", {R, R, RW, R, R}, 24),
         };
     }
-    void setupFixed(const std::vector<string> &methods) {
-        project = kernel("interface", {R, R, RW}, 16);
+    Detector makeDetector(bool padded) {
+        string prefix = padded ? "igpu-" : "";
+        return {kernel(prefix + "classify", {R, W, R, W}, padded ? 8 : 4),
+                kernel(prefix + "line", {R, R, W}, 16),
+                kernel(prefix + "receiver", {R, R, RW, R, R}, 16),
+                kernel(prefix + "interface", {R, R, RW}, 16), padded};
+    }
+    void setupFixed(const std::vector<string> &methods, bool originalDetector) {
+        if (!methods.empty())
+            allocateHierarchy();
+        if (originalDetector)
+            detector = makeDetector(false);
         interfaces = buffer(16 + (G + 2 * 256 * 512) * 4);
-        classify = kernel("classify", {R, W, R, W}, 4);
-        scan = kernel("line", {R, R, W}, 16);
-        shade = kernel("receiver", {R, R, RW, R, R}, 16);
         prepass = kernel("prepare", {R, R, W}, 16);
         columns = kernel("columns", {R, RW, RW, RW}, 16);
         spread = kernel("footprint", {R, RW, RW}, 4);
         auto words = load("kernels/angles.dat");
         directions = buffer(U(words.size() * 4));
-        hits = buffer(96 * P * 4);
+        hits = buffer((methods.empty() ? 48 : 96) * P * 4);
         fit = kernel("import-fit", {R, R, RW, RW, R}, 16);
         scale = kernel("import-scale", {R, R, RW, RW, R}, 16);
         splat = kernel("import-splat", {R, R, RW, RW, R}, 16);
@@ -87,11 +99,11 @@ struct Fixed : Profile {
             finish();
         }
     }
-    void raster() {
+    void raster(bool nativeAtlas = false) {
         U p[] = {count, 4096, 0, 0};
         pass("Fixed.Import", [&] {
             if (!native || !projected)
-                CR(api.FillBuffer(c, sources.resource, 0, sources.bytes, 0));
+                CR(api.FillBuffer(c, sources.resource, 0, nativeAtlas ? G * 4 : sources.bytes, 0));
             if (native)
                 return;
             dispatch(fit, {taps, basis, coeff, sources, scene}, p, 32);
@@ -118,10 +130,15 @@ struct Fixed : Profile {
                 int level = levelsByOrder[order];
                 int size = (axis ? 180 : 320) + 2 * pad, rows = (axis ? 320 : 180) + 2 * pad;
                 bool tiled = kerns.tileX && axis == 0 && size % 16 == 0;
-                int p[] = {axis, 1, origin[axis] & 511, order, pad, guard};
+                int phase = origin[axis] & 511;
+                // Only the leaf and receiver have n=1. No alignment bits
+                // are needed there, so allow a shared zero atlas plane.
+                int leafPhase = kerns.nativeAtlas ? (projected ? int(G) : 0) : phase;
+                int p[] = {axis, 1, leafPhase, order, pad, guard};
                 auto groups = [&]() { return ceildiv(records(size, rows, 511, p[1]), 128); };
                 pass("Fixed.Hierarchy", [&] {
                     dispatch(tiled ? kerns.tileX : kerns.leaf, {grid, levels[0], sources}, p, groups());
+                    p[2] = phase;
                     for (int k = 1; k <= level; k++) {
                         p[1] = 1 << k;
                         dispatch(kerns.rise, {levels[k - 1], levels[k], grid}, p, groups());
@@ -136,44 +153,53 @@ struct Fixed : Profile {
                                                           : kerns.fall;
                         dispatch(down, {levels[k], ping[(k + 1) & 1], ping[k & 1], cones, grid}, p, groups());
                     }
+                    p[2] = leafPhase;
                     dispatch(kerns.receive, {grid, ping[0], field, cones, sources}, p, ceildiv(pitch(), 128));
                 });
             }
         mark("direct");
     }
-    void diffuse() {
-        constexpr int step = 16;
+    void diffuse(ID prepare, ID sweep, int step, int rows, ID coarse = 0) {
         for (int stage = 1; stage <= 3; stage++)
             pass("Fixed.Response", [&] {
+                bool early = coarse && stage < 3;
+                ID kernel = early ? coarse : sweep;
                 int width = int(w());
                 int pc[] = {0, stage, 0, guard};
-                dispatch(prepass, {grid, field, ping[0]}, pc, ceildiv(pitch(), 128));
+                dispatch(prepare, {grid, field, ping[0]}, pc, ceildiv(pitch(), 128));
                 for (int i = 0; i < width; i += step) {
                     pc[0] = i;
-                    dispatch(columns, {grid, field, ping[0], ping[1]}, pc, ceildiv(w(), 32 - step), 1, 8);
+                    dispatch(kernel, {grid, field, ping[0], ping[1]}, pc, ceildiv(w(), rows), 1, 8);
                 }
                 pc[0] = width;
-                dispatch(columns, {grid, field, ping[0], ping[1]}, pc, ceildiv(pitch(), 128));
+                dispatch(kernel, {grid, field, ping[0], ping[1]}, pc, ceildiv(pitch(), early ? 64 : 128));
             });
         mark("returns");
     }
-    void receiver(U dirs, bool smooth) {
+    void receiver(const Detector &d, U dirs, bool smooth) {
         U index = dirs == 48 ? 0 : dirs == 64 ? 48 : 112;
         U line[] = {dirs, 0, U(guard), index};
         pass("Fixed.Periods", [&] {
-            dispatch(classify, {grid, ping[0], scene, ping[1]}, model, ceildiv(G, 128));
-            dispatch(scan, {ping[0], directions, hits}, line, w(), dirs);
+            if (d.padded) {
+                int pc[] = {model, guard};
+                dispatch(d.classify, {grid, ping[0], scene, ping[1]}, pc, ceildiv(560 * 416, 128));
+            } else {
+                dispatch(d.classify, {grid, ping[0], scene, ping[1]}, model, ceildiv(G, 128));
+            }
+            dispatch(d.scan, {ping[0], directions, hits}, line, w(), dirs);
         });
         mark("line");
         U constants[] = {dirs, 0, index, U(guard)};
-        pass("Fixed.Receiver",
-             [&] { dispatch(shade, {ping[1], grid, field, directions, hits}, constants, 20, 23); });
+        pass("Fixed.Receiver", [&] {
+            dispatch(d.shade, {ping[1], grid, field, directions, hits}, constants,
+                     d.padded ? 5 : 20, d.padded ? 90 : 23);
+        });
         mark("shade");
         pass("Fixed.Refraction", [&] {
             for (int phase = smooth ? 0 : -1; phase < (smooth ? 4 : 0); phase++)
                 for (int sign : {1, -1}) {
                     int params[] = {sign, guard, origin[1] + pad, phase};
-                    dispatch(project, {grid, interfaces, field}, params, w());
+                    dispatch(d.project, {grid, interfaces, field}, params, w());
                 }
         });
         mark("interface");
@@ -187,7 +213,7 @@ struct Fixed : Profile {
             int n = quality ? 7 : small ? 5 : 6;
             transport(m == "packed" ? packed : baseline, small ? 4 : 8, {n, n, n, n});
         }
-        diffuse();
-        receiver(quality ? 96 : small ? 48 : 64, quality);
+        diffuse(prepass, columns, 16, 16);
+        receiver(detector, quality ? 96 : small ? 48 : 64, quality);
     }
 };

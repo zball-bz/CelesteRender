@@ -1,0 +1,126 @@
+#version 450
+// Keep the suffix query exact. Two register-held periods per lane cover
+// the 320 visible pixels plus the forward guard (maximum 96). The leading
+// guard cannot influence a forward suffix. Tags include a complete extra
+// period in both orientations, so every stencil fetch is in bounds.
+layout(local_size_x = 256) in;
+const int LANES = 256, ITEMS = 2;
+const int P = 320 * 180;
+layout(std430, binding = 0) readonly buffer Tags {
+    uint data[];
+}
+tags;
+layout(std430, binding = 1) readonly buffer Rays {
+    vec4 data[];
+}
+dirs;
+layout(std430, binding = 2) writeonly buffer Stops {
+    uint data[];
+}
+stops;
+layout(push_constant) uniform Settings {
+    int count, reserved, guard, offset;
+}
+pc;
+const uint INF = 65535u;
+
+shared uvec2 scan[2][512];
+ivec2 local(int x, int y, int b, ivec2 extent) {
+    ivec2 s = ivec2((b & 1) == 0 ? x : extent.x - 1 - x, (b & 2) == 0 ? y : extent.y - 1 - y);
+    return ((b & 4) == 0 ? s : s.yx) - pc.guard;
+}
+int periodIndex(int x, int q) {
+    // x < 512, 1 <= q <= 17. A quarter-pixel bias keeps the division
+    // away from integer boundaries without changing the quotient.
+    return int((float(x) + .25) / float(q));
+}
+int wrapped(int y, int h) {
+    // p < q, hence y < height + width < 3 * height.
+    if (y >= h)
+        y -= h;
+    if (y >= h)
+        y -= h;
+    return y;
+}
+void main() {
+    int ray = int(gl_WorkGroupID.y), b = ray & 7, row = int(gl_WorkGroupID.x);
+    ivec2 dim = ivec2(320, 180) + 2 * pc.guard;
+    bool flip = (b & 4) != 0;
+    ivec2 extent = flip ? dim.yx : dim;
+    if (row >= extent.y)
+        return;
+    int head = (pc.offset + ray) * 34, lane = int(gl_LocalInvocationIndex);
+    ivec3 meta = floatBitsToInt(dirs.data[head + 1].xyz);
+    int q = max(abs(meta.x), abs(meta.y)), p = min(abs(meta.x), abs(meta.y));
+    int limit = extent.x - pc.guard;
+    ivec2 stride = flip ? ivec2(416, 1) : ivec2(1, 560);
+    uvec2 hit[ITEMS];
+    int addr[ITEMS], period[ITEMS];
+    uint code[ITEMS];
+    for (int k = 0; k < ITEMS; k++) {
+        int t = lane + k * LANES;
+        hit[k] = uvec2(INF);
+        if (t >= limit)
+            continue;
+        int x = t + pc.guard;
+        period[k] = periodIndex(x, q);
+        int y = wrapped(row + period[k] * p, extent.y);
+        ivec2 src = local(x, y, b, extent) + 116;
+        addr[k] = (flip ? 560 * 416 : 0) + src.x * stride.x + src.y * stride.y;
+        code[k] = tags.data[addr[k]] & 0xff0000u;
+    }
+    // Low half encodes air / invalid / solid as 0 / 1 / INF. The high
+    // half matches the host only on an interior wall. Arithmetic right
+    // shift turns a non-emissive match into an all-ones sentinel.
+    for (int i = 0; i < meta.z; i++) {
+        ivec2 d = floatBitsToInt(dirs.data[head + 2 + i].xy);
+        int offset = d.x * stride.x + d.y * stride.y;
+        for (int k = 0; k < ITEMS; k++) {
+            int t = lane + k * LANES;
+            if (t >= limit)
+                continue;
+            uint tag = tags.data[addr[k] + offset];
+            uint id = uint(2 * i);
+            uint gem = (tag & 0x1ff0000u) != code[k] ? 1u : uint(int(tag) >> 31);
+            hit[k] = min(hit[k], id | uvec2(tag & 65535u, gem));
+        }
+    }
+    for (int k = 0; k < ITEMS; k++) {
+        int t = lane + k * LANES;
+        if (t >= limit)
+            continue;
+        hit[k] = min(uvec2(INF), hit[k] + uint(period[k] * 64));
+        scan[0][t] = hit[k];
+    }
+    barrier();
+    // A barrier separates each complete ping-pong round. Out-of-range
+    // lanes must still reach every barrier.
+    int buf = 0;
+    for (int delta = q; delta <= 156; delta *= 2) {
+        for (int k = 0; k < ITEMS; k++) {
+            int t = lane + k * LANES;
+            if (t >= limit)
+                continue;
+            uvec2 other = scan[buf][min(limit - 1, t + delta)];
+            hit[k] = min(hit[k], t + delta < limit ? other : uvec2(INF));
+            scan[1 - buf][t] = hit[k];
+        }
+        buf = 1 - buf;
+        barrier();
+    }
+    for (int k = 0; k < ITEMS; k++) {
+        int t = lane + k * LANES;
+        if (t >= limit - pc.guard)
+            continue;
+        int x = t + pc.guard, y = wrapped(row + period[k] * p, extent.y);
+        if (y < pc.guard || y >= extent.y - pc.guard)
+            continue;
+        ivec2 source = local(x, y, b, extent);
+        uvec2 ids = (hit[k] >> 1u) - uint(period[k] * 32) + 1u;
+        if ((hit[k].x & 1u) != 0u)
+            ids.x = 0u;
+        if ((hit[k].y & 1u) != 0u)
+            ids.y = 0u;
+        stops.data[ray * P + source.y * 320 + source.x] = ids.x | (ids.y << 16u);
+    }
+}

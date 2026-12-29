@@ -147,8 +147,15 @@ float halfChord(int a) {
     return .5 * (a == 0 ? CHORD_A : CHORD_D);
 }
 vec3 projected(int i, int face) {
-    int off = (pc.order * 5 + face) * (3 * G) + i;
-    return vec3(atlas.data[off], atlas.data[off + G], atlas.data[off + 2 * G]);
+#ifdef IGPU
+    // At n=1 the phase mask is zero, so the host can supply the atlas
+    // stride in that slot. Missing lobes alias a single cleared plane.
+    int stride = pc.phase;
+#else
+    const int stride = G;
+#endif
+    int off = (pc.order * 5 + face) * (3 * stride) + i;
+    return vec3(atlas.data[off], atlas.data[off + stride], atlas.data[off + 2 * stride]);
 }
 struct Source {
     vec3 front, back, outFront, outBack;
@@ -294,7 +301,7 @@ Interval merge(int b, int v, int a, int left) {
     return join(p, q, lengthOf(n, left), lengthOf(n, a - left));
 }
 #endif
-#ifdef TILE_X
+#if defined(TILE_X) && !defined(IGPU)
 // A group reads a 16 x 8 rectangle in row order, then stores in column
 // order. The tail is a separate set of groups and never enters a barrier.
 shared Interval tile[128];
@@ -342,6 +349,7 @@ void main() {
     }
 #endif
 #ifdef TILE_X
+#ifndef IGPU
     if (tiled) {
         tile[lane] = ray;
         barrier();
@@ -349,6 +357,9 @@ void main() {
         b = b - lane % X + lane / Y;
         v = v - lane / X + lane % Y;
     }
+#endif
+    // Preserve the tiled input reads. On RADV the shared float transpose
+    // can change half rounding. The iGPU control stores its own interval.
     id = slot(b, a, v, 1);
 #endif
     saveRay(id, ray);

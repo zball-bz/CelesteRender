@@ -1,6 +1,10 @@
 #version 450
 #include "optics.glsl"
+#ifdef IGPU
+layout(local_size_x = 64, local_size_y = 2) in;
+#else
 layout(local_size_x = 16, local_size_y = 8) in;
+#endif
 layout(std430, binding = 0) readonly buffer Detector {
     vec4 data[];
 }
@@ -79,10 +83,15 @@ void skin(ivec2 p, float depth, vec2 normal, out vec3 D, out vec3 B, out float e
         D += w * direct.rgb;
         B += w * field.data[airAt(8 + side, air)].rgb;
         shine += w * direct.a * exp(-1.18 * max(0., r - .5));
+#ifdef IGPU
+        vec4 e = detector.data[2 * P + pos(emit)];
+        D += e.rgb * (gem.y * float(gem.x < range) * dir.w * skinResponse(gem.x, depth * 3.) * e.w);
+#else
         Material e = grid.cells[atGrid(emit + 96)];
         float inward = .5 * (1. - tail(e.medium));
         D += spectrum(e.emission) *
              (gem.y * float(gem.x < range) * dir.w * skinResponse(gem.x, depth * 3.) * inward);
+#endif
     }
     D /= max(1., coverage);
     B /= max(1., coverage);

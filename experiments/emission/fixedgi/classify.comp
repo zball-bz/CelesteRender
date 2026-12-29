@@ -24,6 +24,9 @@ layout(std430, binding = 3) writeonly buffer Detector {
 detector;
 layout(push_constant) uniform Format {
     int format;
+#ifdef IGPU
+    int guard;
+#endif
 }
 pc;
 void response(int i) {
@@ -42,6 +45,12 @@ void response(int i) {
         neutral = 0.;
     }
     vec2 normal = (mat.xy * 255. - 128.) / 127. * mix(.82, .38, mat.a);
+#ifdef IGPU
+    // Emitting inclusions are always in the visible region. Gather this
+    // small plane once instead of fetching a whole material per ray.
+    Material m = grid.cells[atGrid(ivec2(i % 320, i / 320) + 96)];
+    detector.data[2 * P + i] = vec4(spectrum(m.emission), .5 * (1. - tail(m.medium)));
+#endif
     detector.data[i] = vec4(A, neutral);
     detector.data[P + i] = vec4(normal, max(1., float(ctrl >> 24u) * .05), 0.);
 }
@@ -49,6 +58,25 @@ void main() {
     int i = int(gl_GlobalInvocationID.x);
     if (i < P)
         response(i);
+#ifdef IGPU
+    // Two views of the tags keep both major axes contiguous. The extra
+    // 20 cells on each side cover the longest direction period (17).
+    if (i >= 560 * 416)
+        return;
+    ivec2 at = ivec2(i % 560, i / 560);
+    ivec2 p = at - 116;
+    ivec2 uv = clamp(p, ivec2(0), ivec2(319, 179));
+    bool inside = all(equal(p, uv));
+    bool valid = all(lessThanEqual(abs(p - uv), ivec2(pc.guard)));
+    Material m = grid.cells[atGrid(clamp(p + 96, ivec2(0), ivec2(511, 371)))];
+    uint host = view.data[2 * P + uv.y * 320 + uv.x] & 255u;
+    bool bright = any(greaterThan(spectrum(m.emission), vec3(0.)));
+    bool wall = boundary(m);
+    uint code = (host << 16u) | (uint(!(wall && inside)) << 24u) | (uint(!bright) << 31u) |
+                (!valid ? 1u : wall ? 65535u : 0u);
+    tags.data[i] = code;
+    tags.data[560 * 416 + at.x * 416 + at.y] = code;
+#else
     if (i >= G)
         return;
     Material m = grid.cells[i];
@@ -56,4 +84,5 @@ void main() {
     ivec2 p = clamp(ivec2(i % 512, i / 512) - 96, ivec2(0), ivec2(319, 179));
     uint host = view.data[2 * P + p.y * 320 + p.x] & 255u;
     tags.data[i] = host | (uint(boundary(m)) << 8u) | (uint(glowing) << 9u);
+#endif
 }

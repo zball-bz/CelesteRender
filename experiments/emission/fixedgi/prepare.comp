@@ -63,6 +63,20 @@ void main() {
     vec4 response = vec4(rho, dot(rho, vec3(.22, .57, .21))) / grid.world.units.x;
     vec4 S = incident(p, prior) * response;
     const ivec2 outward[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+#ifdef IGPU
+    // Volume uses extinction + scattering, wall uses four outward faces.
+    // The flux is nonnegative, leaving a free sign bit for the wall flag.
+    const int first = 2 * 8 * 512 * 2 * 3;
+    uvec4 x = uvec4(pack4(response * emitFace(p, outward[0], prior)),
+                    pack4(response * emitFace(p, outward[1], prior)));
+    uvec4 y = uvec4(pack4(response * emitFace(p, outward[2], prior)),
+                    pack4(response * emitFace(p, outward[3], prior)));
+    x.y |= 0x80000000u;
+    if (!boundary(m))
+        x = uvec4(m.medium.x, m.medium.y & 65535u, pack4(S));
+    scratch.data[first + 2 * i] = x;
+    scratch.data[first + 2 * i + 1] = y;
+#else
     int first = 2 * 8 * 512 * 4 * 4;
     scratch.data[first + i] = uvec4(m.medium, pack4(S));
     for (int k = 0; k < 2; k++) {
@@ -70,4 +84,5 @@ void main() {
         vec4 b = response * emitFace(p, outward[2 * k + 1], prior);
         scratch.data[first + (k + 1) * N + i] = uvec4(pack4(a), pack4(b));
     }
+#endif
 }

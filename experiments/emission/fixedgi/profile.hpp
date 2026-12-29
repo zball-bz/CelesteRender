@@ -17,7 +17,8 @@ struct Profile : Device {
     static U records(int width, int rows, int phase, int n) {
         return ((width + (phase & (n - 1)) + n - 1) / n) * (2 * n + 1) * (rows + 1);
     }
-    explicit Profile(FNA3D_Device *dev) : Device(dev) {
+    using Device::Device;
+    void allocateHierarchy() {
         U need[2] = {512 * 8 * 4 * 4 * 16 * 2, 8 * N * 3 * 16};
         for (int i = 0; i < 8; i++) {
             int n = 1 << i;

@@ -9,6 +9,8 @@ if(WIN32)
     list(APPEND CMAKE_PREFIX_PATH "${compute}/sdk/SDL2-2.28.5")
 endif()
 find_package(SDL2 2.26 CONFIG REQUIRED)
+# Match the root project when configuring the staged FNA3D with CMake 4.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.16)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_subdirectory("${compute}/everest-6662/FNA3D" timed EXCLUDE_FROM_ALL)

@@ -2,9 +2,10 @@
 // lives in the earlier lab; no reference shader is linked or dispatched.
 #include "profile.hpp"
 #include "fixed.hpp"
+#include "igpu/pipeline.hpp"
 
-struct Lab : Fixed {
-    using Fixed::Fixed;
+struct Lab : Pipelines {
+    using Pipelines::Pipelines;
 
     void solve(const string &m, bool timing) {
         if (timing)

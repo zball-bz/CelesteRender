@@ -3,7 +3,12 @@
 // nominal refracted slope for each column and sign. A fixed footprint then
 // gathers perturbed and flat-interface fluxes for the caustic difference.
 // No per-interface walks, atomics, out-of-bounds light or feedback to GI.
+#ifdef IGPU
+// 192 lanes cover the 372-row maximum in two iterations.
+layout(local_size_x = 192) in;
+#else
 layout(local_size_x = 512) in;
+#endif
 #include "optics.glsl"
 layout(std430, binding = 0) readonly buffer Grid {
     World world;
@@ -43,6 +48,16 @@ int along(int col, int y, float lean, int width) {
     int x = col + sign(shift) * (abs(shift) % width);
     return x < 0 ? x + width : (x >= width ? x - width : x);
 }
+#ifdef IGPU
+void projectRow(int t, vec2 z) {
+    int w = 320 + pc.guard * 2, h = 180 + pc.guard * 2, N = w * h;
+    int col = int(gl_WorkGroupID.x), s = pc.signY;
+    int y = s > 0 ? t : h - 1 - t;
+    float flatSlope = refractSlope(0., float(s));
+    int x = along(col, y, flatSlope, w);
+    int loc = atGrid(ivec2(x, y) + (96 - pc.guard));
+    uint tag = coat.medium[loc] & 255u;
+#else
 void main() {
     int w = 320 + pc.guard * 2, h = 180 + pc.guard * 2, N = w * h;
     int col = int(gl_WorkGroupID.x), s = pc.signY;
@@ -71,6 +86,7 @@ void main() {
     }
     if (t >= h)
         return;
+#endif
     int age = min(64, t - int(z.x));
     int foot = x - int(roundEven(flatSlope * float(age)));
     int table = ((s < 0 ? 256 : 0) + int(tag)) * 512;
@@ -100,3 +116,36 @@ void main() {
         flux += field.data[p + 10 * N].xy;
     field.data[p + 10 * N] = vec4(flux, 0., 0.);
 }
+
+#ifdef IGPU
+void main() {
+    int w = 320 + pc.guard * 2, h = 180 + pc.guard * 2;
+    int col = int(gl_WorkGroupID.x), s = pc.signY;
+    int lane = int(gl_LocalInvocationIndex);
+    float flatSlope = refractSlope(0., float(s));
+    for (int t = lane; t < h; t += 192) {
+        int y = s > 0 ? t : h - 1 - t;
+        int x = along(col, y, flatSlope, w), other = along(col, y - s, flatSlope, w);
+        int loc = atGrid(ivec2(x, y) + (96 - pc.guard));
+        int prev = atGrid(clamp(ivec2(other, y - s) + 96 - pc.guard, ivec2(0), ivec2(511, 371)));
+        uint tag = coat.medium[loc] & 255u;
+        bool reset = t == 0 || abs(x - other) > 1 || tag != (coat.medium[prev] & 255u);
+        float sigma = spectrum(grid.cells[loc].medium).g;
+        spans[0][t] = vec2(reset ? float(t) : 0., max(0., sigma - coat.refraction.z));
+    }
+    barrier();
+    int current = 0;
+    for (int k = 1; k < 64; k *= 2) {
+        for (int t = lane; t < h; t += 192) {
+            vec2 z = spans[current][t];
+            if (t >= k && z.x <= float(t - k))
+                z += spans[current][t - k];
+            spans[1 - current][t] = z;
+        }
+        current = 1 - current;
+        barrier();
+    }
+    for (int t = lane; t < h; t += 192)
+        projectRow(t, spans[current][t]);
+}
+#endif

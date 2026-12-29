@@ -1,0 +1,148 @@
+#version 450
+// Three diffuse passes with 8, 8 and 16 headings. Preserve all three poles of
+// sweep.comp. Only the unweighted center value is written to the bins.
+layout(local_size_x = 64, local_size_y = ANGLES) in;
+const int C = 64, K = ANGLES, STEP = 24;
+const int A = 3;
+#include "optics.glsl"
+// The same albedo field couples every direction of every diffuse return.
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(std430, binding = 1) buffer Fields {
+    vec4 data[];
+}
+field;
+layout(std430, binding = 2) buffer Carry {
+    uvec4 data[];
+}
+carry;
+layout(std430, binding = 3) buffer Bins {
+    uvec2 data[];
+}
+bins;
+layout(push_constant) uniform PC {
+    int col;
+    int passN;
+    int unused;
+    int option;
+}
+pc;
+#define W (320 + 2 * pc.option)
+#define H (180 + 2 * pc.option)
+#define N (W * H)
+const int L = C * K, ROWS = C - STEP;
+const int FSTRIDE = 512;
+const float PI = 3.1415926536;
+// The zero pole is shared by scattering and the broad wall response.
+const float lambda[A] = float[](0., .0055073, .0237002);
+const float weights[A] = float[](.1467264, .6063328, .2469408);
+shared vec4 minOut[A * L];
+void combine() {
+    int i = int(gl_WorkGroupID.x) * L + int(gl_LocalInvocationIndex);
+    if (i >= N)
+        return;
+    vec4 mean = vec4(0.);
+    vec4 F[4];
+    for (int k = 0; k < 4; k++)
+        F[k] = vec4(0.);
+    for (int b = 0; b < 8; b++) {
+        int face = (b < 4 ? 0 : 2) + ((b & 2) == 0 ? 1 : 0);
+        int side = (b < 4 ? 2 : 0) + ((b & 1) == 0 ? 0 : 1);
+        for (int a = 0; a < K; a++) {
+            float theta = (float(a) + .5) * PI / (4. * float(K));
+            vec4 v = unpack4(bins.data[(b * K + a) * N + i]);
+            mean += v;
+            F[face] += v * cos(theta);
+            F[side] += v * sin(theta);
+        }
+    }
+    mean /= float(K * 8);
+    float unit = grid.world.units.x;
+    // Match the integrated cosine of the original four-point octant
+    // rule in the coarse intermediate iterations.
+    const float gain = K == 1 ? .97606 : 1.;
+    field.data[2 * P + 5 * N + i] = mean * unit;
+    for (int k = 0; k < 4; k++) {
+        field.data[2 * P + (6 + k) * N + i] = F[k] * (gain * unit * PI / float(K * 8));
+    }
+}
+void main() {
+    if (pc.col >= W) {
+        combine();
+        return;
+    }
+    int b = int(gl_WorkGroupID.z);
+    bool tr = b >= 4;
+    ivec2 extent = (tr ? ivec2(H, W) : ivec2(W, H));
+    int base = int(gl_WorkGroupID.x) * ROWS;
+    if (base >= extent.y || pc.col >= extent.x)
+        return;
+    int j = int(gl_LocalInvocationID.x), d = int(gl_LocalInvocationID.y);
+    int lane = j + d * C, r = base + j;
+    bool valid = r < extent.y, writeRow = valid && j < ROWS;
+    int sx = (b & 2) == 0 ? 1 : -1, sy = (b & 1) == 0 ? 1 : -1;
+
+    float theta = (float(d) + .5) * PI / (4. * float(K));
+    float c = cos(theta), s = sin(theta), t = s / c;
+    int pp = (pc.col / STEP) & 1;
+    int f = (b * K + d) * A * 512 + r;
+    int stride = 8 * 512 * K * A;
+    vec4 left[A];
+    for (int k = 0; k < A; k++)
+        left[k] =
+            (valid && pc.col > 0) ? uintBitsToFloat(carry.data[pp * stride + f + k * FSTRIDE]) : vec4(0.);
+    // Upper rows provide the fixed halo. They must participate in the
+    // barriers but never write duplicate output or inter-strip state.
+    for (int z = 0; z < STEP; z++) {
+        int col = pc.col + z;
+        ivec2 p = ivec2(sx > 0 ? col : extent.x - 1 - col, sy > 0 ? r : extent.y - 1 - r);
+        if (tr)
+            p = p.yx;
+        bool ok = valid && col < extent.x;
+        ivec2 at = clamp(p, ivec2(0), ivec2(W, H) - 1);
+        int address = at.y * W + at.x;
+
+        // Fixed start shared with prepare.comp, even on 8-way passes.
+        const int start = 2 * 8 * 512 * 2 * A;
+        uvec4 cell = carry.data[start + 2 * address], pair = carry.data[start + 2 * address + 1];
+        bool wall = (cell.y & 0x80000000u) != 0u;
+        cell.y &= 0x7fffffffu;
+        vec3 extinction = spectrum(cell.xy);
+        vec4 sigma = vec4(extinction, dot(extinction, vec3(.22, .57, .21)));
+        vec4 S = unpack4(cell.zw);
+        uvec4 a0 = tr ? pair : cell, b0 = tr ? cell : pair;
+        vec4 rightWall = unpack4(sx > 0 ? a0.xy : a0.zw) * float(ok);
+        vec4 lowerWall = unpack4(sy > 0 ? b0.zw : b0.xy);
+        vec4 h[A], chi[A];
+        vec4 baseT = exp(-.5 * sigma / c);
+        for (int k = 0; k < A; k++) {
+            vec4 a = (sigma + lambda[k]) / c;
+            h[k] = baseT * exp(-.5 * lambda[k] / c);
+            chi[k] = mix(1. - a * .5 + a * a * (1. / 6.), (1. - h[k] * h[k]) / max(a, vec4(1.e-7)),
+                         greaterThan(a, vec4(.01)));
+            vec4 src = k == 0 ? S : vec4(0.);
+            vec4 outY = mix(src, left[k], chi[k]);
+            if (wall)
+                outY = lowerWall * weights[k];
+            minOut[k * L + lane] = ok ? outY : vec4(0.);
+        }
+        barrier();
+        vec4 center = vec4(0.);
+        for (int k = 0; k < A; k++) {
+            vec4 up = j < C - 1 ? minOut[k * L + lane + 1] : vec4(0.);
+            vec4 src = k == 0 ? S : vec4(0.);
+            center += mix(src, left[k], h[k]) * float(ok && !wall);
+            vec4 through = mix(mix(src, left[k], h[k] * h[k]), mix(src, up, chi[k]), t);
+            left[k] = (ok && !wall) ? through : rightWall * weights[k];
+            if (z == STEP - 1 && writeRow)
+                carry.data[(1 - pp) * stride + f + k * FSTRIDE] = floatBitsToUint(left[k]);
+        }
+        // A lane must not overwrite minOut before its neighbor read it.
+        barrier();
+        if (writeRow && ok)
+            bins.data[(b * K + d) * N + address] = pack4(center);
+    }
+}
