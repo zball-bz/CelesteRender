@@ -104,7 +104,7 @@ def measure(suite, profiles, pad, guard, repeats, path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=["native", "extra", "hot"], default="native")
-    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=PROFILES)
+    parser.add_argument("--profiles", nargs="+", choices=(*PROFILES, "igpu-eco"), default=PROFILES)
     parser.add_argument("--pad", type=int, default=64)
     parser.add_argument("--guard", type=int, default=40)
     parser.add_argument("--repeats", type=int, default=31)

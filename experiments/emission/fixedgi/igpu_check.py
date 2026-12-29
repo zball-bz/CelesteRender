@@ -11,7 +11,8 @@ from igpu_bench import error
 from material import MaterialFrame
 from verify import specimen, verify
 
-CANDIDATES = ("igpu-exact", "igpu", "igpu-low")
+FAST = ("igpu", "igpu-low", "igpu-eco")
+CANDIDATES = ("igpu-exact", *FAST)
 METHODS = ("material", *CANDIDATES)
 
 
@@ -147,11 +148,11 @@ def check_storage():
             exact[f.name] = True
         else:
             originals[f.name, method] = v, h
-    for f, method, v, h, _ in run(frames[::-1], ("igpu-low", "igpu")):
+    for f, method, v, h, _ in run(frames[::-1], FAST[::-1]):
         for a, b in zip(originals.pop((f.name, method)), (v, h)):
             np.testing.assert_array_equal(a.view("u4"), b.view("u4"), err_msg=f"{f.name}/{method}")
     assert not originals
-    return {"matches_material": exact, "compact_reversed": 2 * len(frames)}
+    return {"matches_material": exact, "compact_reversed": len(FAST) * len(frames)}
 
 
 def margins():
@@ -170,7 +171,7 @@ def margins():
             f.name += "-" + str(guard)
             frames.append(f)
         base = {}
-        for f, method, view, fields, _ in run(frames, ("material", "igpu", "igpu-low")):
+        for f, method, view, fields, _ in run(frames, ("material", *FAST)):
             inner = visible(f, fields)
             if f.guard == 64:
                 base[method] = view, inner

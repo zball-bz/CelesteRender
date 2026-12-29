@@ -51,7 +51,7 @@ for _, _, view, fields, ticks in run([f], repeats=5):
 
 ## 核显实验档
 
-[核显实验说明](igpu/README.md) 介绍可选的 `igpu-exact`、`igpu` 和 `igpu-low`。它们仅接收原生材质，不改变上面的默认档位或原有四档对照。完整构建后可运行 `python3 -B igpu_check.py` 和 `python3 -B igpu_bench.py --pad 64 --guard 40 --repeats 31`。需要保留原版数值时应先检查 `igpu-exact` 的逐位比较。后两个档位的角度离散是近似算法。
+[核显实验说明](igpu/README.md) 介绍可选的 `igpu-exact`、`igpu`、`igpu-low` 和 `igpu-eco`。它们仅接收原生材质，不改变上面的默认档位或原有四档对照。完整构建后可运行 `python3 -B igpu_check.py` 和 `python3 -B igpu_bench.py --pad 64 --guard 40 --repeats 31`。需要保留原版数值时应先检查 `igpu-exact` 的逐位比较。后三个档位的角度离散是近似算法。
 
 ## 实录回放
 

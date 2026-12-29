@@ -64,7 +64,7 @@ const int SURF = 4;
 // Fractions of an octant. The weights partition [0,1], and each node
 // lies inside its own bin. Fixed quadrature balances the near-field
 // cell response and the radial tail of an isolated volume source.
-#ifndef COMBINE
+#if !defined(COMBINE) || defined(ECO)
 #if ANGLES == 4
 const vec4 nodes = vec4(.065, .295, .605, .905);
 const vec4 widths = vec4(.16, .275, .30, .265);
@@ -171,11 +171,26 @@ void main() {
         F[k] = vec4(0.);
     for (int b = 0; b < 8; b++) {
         int base = b * SURF * N + i;
+#ifdef ECO
+        // Each direction wrote its own two records. Reconstruct both
+        // cosine moments here, once per output texel.
+        int a = (b & 2) == 0 ? 1 : 0, t = (b & 1) == 0 ? 0 : 1;
+        for (int d = 0; d < ANGLES; ++d) {
+            vec4 center = unpack4(bins.data[base + d * N]);
+            vec4 correction = unpack4(bins.data[base + (2 + d) * N]);
+            float angle = nodes[d] * PI * .25;
+            mean += center;
+            F[(b < 4 ? 0 : 2) + a] += (center + correction) * cos(angle);
+            F[(b < 4 ? 2 : 0) + t] += (center + correction) * sin(angle);
+            offset += correction;
+        }
+#else
         mean += unpack4(bins.data[base]);
         int a = (b & 2) == 0 ? 1 : 0, t = (b & 1) == 0 ? 0 : 1;
         F[(b < 4 ? 0 : 2) + a] += unpack4(bins.data[base + N]);
         F[(b < 4 ? 2 : 0) + t] += unpack4(bins.data[base + 2 * N]);
         offset += unpack4(bins.data[base + 3 * N]);
+#endif
     }
     float weight = grid.world.units.x / (8. * float(pc.samples));
     field.data[2 * P + i] = max(vec4(0.), mean * weight);
@@ -192,7 +207,7 @@ shared vec4 through[L];
 // Reconstruct the two cosine moments in the reduction so the complete
 // 32-direction workgroup fits 32 KiB including the transmission gate.
 shared vec4 integrated[L * 2];
-#else
+#elif !defined(ECO)
 shared vec4 integrated[L * SURF];
 #endif
 // Two complex exponentials share one vec4. The fourth components of
@@ -229,6 +244,11 @@ void main() {
     vec4 dir = carry.data[LUT + 2 * (b * K + d) + 1];
     vec4 weights = carry.data[LUT + 64 + b * K + d];
     float c = dir.x, s = dir.y, sl = dir.z, delta = dir.w;
+#ifdef ECO
+    vec4 wave = grid.world.units.z * vec4(.05251833, .03912960, .03766381, .12291409);
+    vec4 turn = exp(-wave.xxzz * delta) * vec4(cos(wave.y * delta), -sin(wave.y * delta),
+                                             cos(wave.w * delta), -sin(wave.w * delta));
+#endif
     int pp = (pc.col / STEP) & 1;
     int chunk = (b * K + d) * 512 * A + r;
     // left[0..3] are the four RGB distance orders, left[4] the phasors.
@@ -249,6 +269,9 @@ void main() {
         vec3 lb = unpack4(t == 0 ? ub.xy : ub.zw).xyz;
         vec4 med = unpack4(m.medium), em = unpack4(m.emission), body = unpack4(m.body);
         vec4 sigma = med.xyzy;
+#ifdef ECO
+        vec4 baseT = exp(-sigma * delta);
+#endif
         bool wall = med.w >= 0.;
         vec3 source = (body.xyz + c * la + s * lb) * float(!wall);
         vec3 dist = em.xyz * float(!wall) + sky.xyz * tail(m.response);
@@ -268,7 +291,11 @@ void main() {
         for (int k = 0; k < 4; k++) {
             float rho = grid.world.rates[k], v = grid.world.volume[k], w = grid.world.diffuse[k] * rho;
             vec4 mu = sigma + vec4(vec3(rho), pole[k]);
+#ifdef ECO
+            stepT[k] = baseT * exp(-vec4(vec3(rho), pole[k]) * delta);
+#else
             stepT[k] = exp(-mu * delta);
+#endif
             vec4 light = vec4(source * v + dist * w, em.w * coat[k] * float(!wall));
             gain[k] = light * (1. - stepT[k]) / mu;
             mid[k] = stepT[k] * left[k] * enter + gain[k];
@@ -280,8 +307,16 @@ void main() {
                 stepT[k] * left[k] * enter * exitY * enable + gain[k] * float(live) + surface * lower;
         }
         vec4 beamGain;
+#ifdef ECO
+        vec4 rotate = turn * baseT.g;
+        vec4 k = wave;
+        k.xz += sigma.y;
+        vec4 inv = vec4(k.x, -k.y, k.z, -k.w) / max(vec4(1.e-20), k.xxzz * k.xxzz + k.yyww * k.yyww);
+        beamGain = product(vec4(1., 0., 1., 0.) - rotate, inv) * body.w;
+#else
         vec4 rotate = phasorStep(sigma.y, delta, beamGain);
         beamGain *= body.w;
+#endif
         vec4 beam = product(left[4], rotate) * enter.g + beamGain;
         edge[4 * L + lane] =
             product(left[4], rotate) * (enter.g * exitY.g * enable) + beamGain * float(live);
@@ -308,10 +343,15 @@ void main() {
             vec4 far = edge[k * L + min(lane + 2, L - 1)];
             next += blur * through[from] * (mid[k] + far - 2. * up);
             if (k < 2) {
+#ifdef ECO
+                vec4 other = edge[k * L + (1 - d) * C + j];
+                next += float(!wall || sheet) * (d == 0 ? weights.y : weights.x) * (other - mid[k]);
+#else
                 vec4 prevAngle = edge[k * L + max(0, d - 1) * C + j];
                 vec4 nextAngle = edge[k * L + min(K - 1, d + 1) * C + j];
                 next += float(!wall || sheet) *
                         (weights.x * (prevAngle - mid[k]) + weights.y * (nextAngle - mid[k]));
+#endif
             }
             vec4 detected = mix(mid[k], up, lateral);
             center += detected;
@@ -324,6 +364,16 @@ void main() {
         vec4 incoming = mix(beam, edge[4 * L + from] * across.g, sl);
         left[4] = product(incoming, rotate) * (leave.g * enable) + beamGain * float(live);
         center *= float(!wall) * weights.z;
+#ifdef ECO
+        // Synchronize edge and through before the next column overwrites them.
+        barrier();
+        ivec2 q = p - (pc.pad - pc.guard);
+        if (writeRow && live && q.x >= 0 && q.x < VW && q.y >= 0 && q.y < VH) {
+            int off = b * SURF * N + q.y * VW + q.x;
+            bins.data[off + d * N] = pack4(center / grid.world.units.x);
+            bins.data[off + (2 + d) * N] = pack4(correction / grid.world.units.x);
+        }
+#else
 #if ANGLES == 4
         integrated[lane] = center;
         integrated[L + lane] = correction;
@@ -354,6 +404,7 @@ void main() {
                 bins.data[off + k * N] = pack4(v / grid.world.units.x);
             }
         }
+#endif
     }
     if (writeRow)
         for (int k = 0; k < A; k++)

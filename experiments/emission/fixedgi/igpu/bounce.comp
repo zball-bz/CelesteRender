@@ -1,9 +1,13 @@
 #version 450
-// Three diffuse passes with 8, 8 and 16 headings. Preserve all three poles of
-// sweep.comp. Only the unweighted center value is written to the bins.
+// Three diffuse passes. Only the unweighted center value is written to bins.
+#ifdef ECO
+layout(local_size_x = 32) in;
+const int C = 32, K = 1, STEP = 16, A = 2;
+#else
 layout(local_size_x = 64, local_size_y = ANGLES) in;
 const int C = 64, K = ANGLES, STEP = 24;
 const int A = 3;
+#endif
 #include "optics.glsl"
 // The same albedo field couples every direction of every diffuse return.
 layout(std430, binding = 0) readonly buffer Grid {
@@ -37,8 +41,15 @@ const int L = C * K, ROWS = C - STEP;
 const int FSTRIDE = 512;
 const float PI = 3.1415926536;
 // The zero pole is shared by scattering and the broad wall response.
+#ifdef ECO
+// Two-term fit of the reference three-term surface response on 0..512 px.
+// The zero pole for volume scattering and the full path length remain.
+const float lambda[A] = float[](0., .00946368);
+const float weights[A] = float[](.20919295, .79080705);
+#else
 const float lambda[A] = float[](0., .0055073, .0237002);
 const float weights[A] = float[](.1467264, .6063328, .2469408);
+#endif
 shared vec4 minOut[A * L];
 void combine() {
     int i = int(gl_WorkGroupID.x) * L + int(gl_LocalInvocationIndex);
@@ -106,23 +117,35 @@ void main() {
         int address = at.y * W + at.x;
 
         // Fixed start shared with prepare.comp, even on 8-way passes.
-        const int start = 2 * 8 * 512 * 2 * A;
+        const int start = 2 * 8 * 512 * 2 * 3;
         uvec4 cell = carry.data[start + 2 * address], pair = carry.data[start + 2 * address + 1];
         bool wall = (cell.y & 0x80000000u) != 0u;
         cell.y &= 0x7fffffffu;
+#ifndef ECO
         vec3 extinction = spectrum(cell.xy);
         vec4 sigma = vec4(extinction, dot(extinction, vec3(.22, .57, .21)));
+#endif
         vec4 S = unpack4(cell.zw);
         uvec4 a0 = tr ? pair : cell, b0 = tr ? cell : pair;
         vec4 rightWall = unpack4(sx > 0 ? a0.xy : a0.zw) * float(ok);
         vec4 lowerWall = unpack4(sy > 0 ? b0.zw : b0.xy);
         vec4 h[A], chi[A];
+#ifdef ECO
+        vec4 baseT = 1. - unpack4(cell.xy);
+        chi[0] = 1. - unpack4(pair.xy);
+        chi[1] = 1. - unpack4(pair.zw);
+#else
         vec4 baseT = exp(-.5 * sigma / c);
+#endif
         for (int k = 0; k < A; k++) {
+#ifndef ECO
             vec4 a = (sigma + lambda[k]) / c;
+#endif
             h[k] = baseT * exp(-.5 * lambda[k] / c);
+#ifndef ECO
             chi[k] = mix(1. - a * .5 + a * a * (1. / 6.), (1. - h[k] * h[k]) / max(a, vec4(1.e-7)),
                          greaterThan(a, vec4(.01)));
+#endif
             vec4 src = k == 0 ? S : vec4(0.);
             vec4 outY = mix(src, left[k], chi[k]);
             if (wall)
@@ -134,7 +157,11 @@ void main() {
         for (int k = 0; k < A; k++) {
             vec4 up = j < C - 1 ? minOut[k * L + lane + 1] : vec4(0.);
             vec4 src = k == 0 ? S : vec4(0.);
+#ifdef ECO
+            center += ok && !wall ? mix(src, left[k], h[k]) : vec4(0.);
+#else
             center += mix(src, left[k], h[k]) * float(ok && !wall);
+#endif
             vec4 through = mix(mix(src, left[k], h[k] * h[k]), mix(src, up, chi[k]), t);
             left[k] = (ok && !wall) ? through : rightWall * weights[k];
             if (z == STEP - 1 && writeRow)

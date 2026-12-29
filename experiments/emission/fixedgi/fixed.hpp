@@ -159,7 +159,7 @@ struct Fixed : Profile {
             }
         mark("direct");
     }
-    void diffuse(ID prepare, ID sweep, int step, int rows, ID coarse = 0) {
+    void diffuse(ID prepare, ID sweep, int step, int rows, ID coarse = 0, U lanes = 128) {
         for (int stage = 1; stage <= 3; stage++)
             pass("Fixed.Response", [&] {
                 bool early = coarse && stage < 3;
@@ -172,12 +172,14 @@ struct Fixed : Profile {
                     dispatch(kernel, {grid, field, ping[0], ping[1]}, pc, ceildiv(w(), rows), 1, 8);
                 }
                 pc[0] = width;
-                dispatch(kernel, {grid, field, ping[0], ping[1]}, pc, ceildiv(pitch(), early ? 64 : 128));
+                dispatch(kernel, {grid, field, ping[0], ping[1]}, pc, ceildiv(pitch(), early ? 64 : lanes));
             });
         mark("returns");
     }
-    void receiver(const Detector &d, U dirs, bool smooth) {
-        U index = dirs == 48 ? 0 : dirs == 64 ? 48 : 112;
+    void receiver(const Detector &d, U dirs, bool smooth, Buf table = {}) {
+        if (!table.resource)
+            table = directions;
+        U index = dirs <= 48 ? 0 : dirs == 64 ? 48 : 112;
         U line[] = {dirs, 0, U(guard), index};
         pass("Fixed.Periods", [&] {
             if (d.padded) {
@@ -186,12 +188,12 @@ struct Fixed : Profile {
             } else {
                 dispatch(d.classify, {grid, ping[0], scene, ping[1]}, model, ceildiv(G, 128));
             }
-            dispatch(d.scan, {ping[0], directions, hits}, line, w(), dirs);
+            dispatch(d.scan, {ping[0], table, hits}, line, w(), dirs);
         });
         mark("line");
         U constants[] = {dirs, 0, index, U(guard)};
         pass("Fixed.Receiver", [&] {
-            dispatch(d.shade, {ping[1], grid, field, directions, hits}, constants,
+            dispatch(d.shade, {ping[1], grid, field, table, hits}, constants,
                      d.padded ? 5 : 20, d.padded ? 90 : 23);
         });
         mark("shade");

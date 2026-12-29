@@ -113,6 +113,14 @@ def igpu():
         shader(f"igpu-optics{8 * angles}", direct, ["PREPARE=1", f"ANGLES={angles}"])
         shader(f"igpu-direct{8 * angles}", direct, [f"ANGLES={angles}", f"DEPTH={step}"])
     shader("igpu-reduce", direct, ["COMBINE=1"])
+    # Keep the original direction tables and benchmark profiles unchanged.
+    from directions import table
+
+    table(3, 6).tofile(K / "igpu-angles.dat")
+    shader("eco-direct", direct, ["ECO=1", "ANGLES=2", "DEPTH=16"])
+    shader("eco-reduce", direct, ["ECO=1", "ANGLES=2", "COMBINE=1"])
+    shader("eco-prepare", read(HERE / "prepare.comp"), ["IGPU=1", "ECO=1"])
+    shader("eco-bounce", bounce, ["ECO=1", "ANGLES=1"])
 
 
 def columns():

@@ -72,8 +72,29 @@ void main() {
     uvec4 y = uvec4(pack4(response * emitFace(p, outward[2], prior)),
                     pack4(response * emitFace(p, outward[3], prior)));
     x.y |= 0x80000000u;
+#ifdef ECO
+    // All eight headings have the same chord length. Integrate extinction
+    // once per cell and store losses so small optical depths survive FP16.
+    const float c = .9238795325;
+    vec3 ext = spectrum(m.medium);
+    vec4 sigma = vec4(ext, dot(ext, vec3(.22, .57, .21)));
+    vec4 base = exp(-.5 * sigma / c);
+    vec4 loss[2];
+    for (int k = 0; k < 2; ++k) {
+        float pole = k == 0 ? 0. : .00946368;
+        vec4 a = (sigma + pole) / c;
+        vec4 h = base * exp(-.5 * pole / c);
+        loss[k] = mix(a * (.5 - a * (1. / 6.)), 1. - (1. - h * h) / max(a, vec4(1.e-7)),
+                      greaterThan(a, vec4(.01)));
+    }
+    if (!boundary(m)) {
+        x = uvec4(pack4(1. - base), pack4(S));
+        y = uvec4(pack4(loss[0]), pack4(loss[1]));
+    }
+#else
     if (!boundary(m))
         x = uvec4(m.medium.x, m.medium.y & 65535u, pack4(S));
+#endif
     scratch.data[first + 2 * i] = x;
     scratch.data[first + 2 * i + 1] = y;
 #else
