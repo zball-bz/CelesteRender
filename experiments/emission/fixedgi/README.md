@@ -55,6 +55,8 @@ for _, _, view, fields, ticks in run([f], repeats=5):
 
 ## 实录回放
 
+6A 的新实验见 [动态水面光束输运](beam/README.md)。`beam`、`beam-flat` 和 `beam-live` 使用同一份逐帧的水体网格和材质；反射和折射重新进入场景，不再调用原有的水下投影。默认求解器不变。6A 回放统一去掉原版水体的装饰性斜光网格。
+
 本机需有 `build/sky-hrc`、`build/ridge-light`、`build/water-6a`、FlatLight/Core 捕获、SciPy、Pillow。完整对照需上一轮控制组的可执行文件与数据；视频另需 FFmpeg 和 ffprobe。
 
 ```powershell

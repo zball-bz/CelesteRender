@@ -1,0 +1,100 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+} grid;
+layout(std430, binding = 1) readonly buffer Interface {
+    vec4 params;
+    uint medium[G];
+    uint curve[];
+} water;
+layout(std430, binding = 2) writeonly buffer Topology {
+    uvec4 tag[];
+} layoutMap;
+layout(std430, binding = 3) buffer Edges {
+    EDGE_BANK;
+} bank;
+
+// Evaluate the incident sky once per angular cell, including the solid
+// angle at the axes where a single centre sample would be most biased.
+void sky(int id) {
+    int m = id < 64 ? 9 : 16, k = id & 15;
+    if (k >= m)
+        return;
+    int quadrant = (id / 16) & 3;
+    vec2 signs = vec2((quadrant & 1) == 0 ? -1. : 1., (quadrant & 2) == 0 ? -1. : 1.);
+    float lo = asin(sqrt(float(k) / float(m)));
+    float hi = asin(sqrt(float(k + 1) / float(m)));
+    vec4 dir = grid.world.direction;
+    vec3 light = vec3(0.);
+    for (int i = 0; i < 32; i++) {
+        float a = mix(lo, hi, (float(i) + .5) / 32.);
+        vec2 v = signs * vec2(sin(a), cos(a));
+        float lobe = dir.w * pow(max(dot(dir.xy, v), 0.), dir.z);
+        light += grid.world.dome.rgb + v.y * grid.world.gradient.rgb + lobe * grid.world.lobe.rgb;
+    }
+    bank.sky[id] = vec4(light / 32., 0.);
+}
+
+uint wet(int i) {
+    return water.medium[i] & 255u;
+}
+vec2 curveAt(ivec2 p, uint region, bool bottom) {
+    int index = ((bottom ? 256 : 0) + int(region)) * 512 + p.x + 96 - pc.pad;
+    return unpackHalf2x16(water.curve[index]);
+}
+
+// Positive coordinate normal, expressed as (tangent, axial). Both the
+// horizontal runs and the short vertical risers use the *same* wave mesh.
+// No separate overlaid optical plane at the top of a staircase.
+uint link(ivec2 p, int ax, uint a) {
+    ivec2 q = p + axis[2 * ax];
+    if (!inside(q))
+        return 0u;
+    uint b = wet(address(q));
+    if ((a == 0u) == (b == 0u) || boundary(grid.cells[address(p)]) || boundary(grid.cells[address(q)]))
+        return 0u;
+    uint slot = atomicAdd(bank.count, 1u) + 1u;
+    if (slot > MAX_EDGES)
+        return 0u; // checked on readback; never return a truncated frame
+    ivec2 w = a != 0u ? p : q;
+    vec2 normal = vec2(0., 1.);
+    bool mesh = false;
+    for (int signID = 0; signID < 2; signID++) {
+        if (ax == 1 && (signID == 1) != (a != 0u))
+            continue;
+        vec2 h = curveAt(w, max(a, b), signID != 0);
+        float dy = abs(h.x - float(w.y + 96 - pc.pad + 1));
+        if (h.x <= 0. || dy > (ax == 1 ? .5 : 1. + abs(h.y)))
+            continue;
+        if (ax == 1)
+            normal = normalize(vec2(-h.y, 1.));
+        else if (abs(h.y) > 1.e-5)
+            normal = normalize(vec2(-sign(h.y), abs(h.y)));
+        mesh = true;
+        break;
+    }
+    if (pc.mode == 1)
+        normal = vec2(0., 1.);
+    bank.edges[slot - 1u] = uvec4(ax, a != 0u, packHalf2x16(normal), mesh);
+    return slot | (mesh ? 0u : STRAIGHT);
+}
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i == 0) {
+        // An absent InterfaceField is all zero. The momentum lattice and
+        // two-pole compression are calibrated for specific input contracts.
+        bool eta = water.params.x == 0. || abs(water.params.x - .75) < 1.e-6;
+        bool rates = pc.mode != 2 || all(equal(grid.world.rates, GI_RATES));
+        bank.invalid = uint(!eta || !rates || any(notEqual(grid.world.key, vec4(0.))));
+    }
+    if (i < 128)
+        sky(i);
+    if (i >= CELLS)
+        return;
+    ivec2 p = ivec2(i % WIDTH, i / WIDTH);
+    uint label = wet(address(p));
+    layoutMap.tag[i] = uvec4(label == 0u ? 9u : 16u, link(p, 0, label), link(p, 1, label), 0u);
+}

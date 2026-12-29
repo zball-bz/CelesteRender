@@ -99,7 +99,7 @@ struct Fixed : Profile {
             finish();
         }
     }
-    void raster(bool nativeAtlas = false) {
+    void importMaterials(bool nativeAtlas = false) {
         U p[] = {count, 4096, 0, 0};
         pass("Fixed.Import", [&] {
             if (!native || !projected)
@@ -117,6 +117,9 @@ struct Fixed : Profile {
                 dispatch(spread, {grid, sources, ping[0]}, axis, ceildiv(G, 128), 12);
         });
         mark("material");
+    }
+    void raster(bool nativeAtlas = false) {
+        importMaterials(nativeAtlas);
         pass("Fixed.Aperture", [&] {
             for (int n = 1024; n >= 1; n >>= 1)
                 dispatch(angular, {grid, cones}, n, ceildiv(2 * n + 1, 128), 9);
@@ -176,7 +179,7 @@ struct Fixed : Profile {
             });
         mark("returns");
     }
-    void receiver(const Detector &d, U dirs, bool smooth, Buf table = {}) {
+    void detect(const Detector &d, U dirs, Buf table = {}) {
         if (!table.resource)
             table = directions;
         U index = dirs <= 48 ? 0 : dirs == 64 ? 48 : 112;
@@ -197,6 +200,9 @@ struct Fixed : Profile {
                      d.padded ? 5 : 20, d.padded ? 90 : 23);
         });
         mark("shade");
+    }
+    void receiver(const Detector &d, U dirs, bool smooth, Buf table = {}) {
+        detect(d, dirs, table);
         pass("Fixed.Refraction", [&] {
             for (int phase = smooth ? 0 : -1; phase < (smooth ? 4 : 0); phase++)
                 for (int sign : {1, -1}) {

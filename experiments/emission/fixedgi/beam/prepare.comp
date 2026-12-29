@@ -1,0 +1,115 @@
+#version 450
+#include "common.glsl"
+#include "spectrum.glsl"
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+} grid;
+layout(std430, binding = 1) readonly buffer Atlas {
+    int data[];
+} atlas;
+layout(std430, binding = 2) readonly buffer Topology {
+    uvec4 tag[];
+} layoutMap;
+layout(std430, binding = 3) readonly buffer Incoming {
+    Incident light[];
+} last;
+layout(std430, binding = 4) writeonly buffer Sources {
+    Cell data[];
+} emit;
+
+vec3 tap(int index, int band) {
+    int offset = index + band * 15 * G;
+    return vec3(atlas.data[offset], atlas.data[offset + G], atlas.data[offset + 2 * G]);
+}
+vec3 projected(int index, int face) {
+    int offset = face * 3 * G + index;
+    vec3 flux = vec3(0.);
+    if (pc.mode == 2) {
+        for (int i = 0; i < 4; ++i)
+            flux += localFit[pc.order][i] * tap(offset, i);
+    } else
+        flux = tap(offset, pc.order);
+    return (2. * PI * grid.world.units.y) * flux;
+}
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= CELLS)
+        return;
+    int k = pc.order;
+    ivec2 p = ivec2(i % WIDTH, i / WIDTH);
+    int j = address(p);
+    Material m = grid.cells[j];
+    bool wall = boundary(m);
+    float scale = 1. / grid.world.units.x;
+    uvec4 base = layoutMap.tag[i];
+    vec3 sigma = spectrum(m.medium);
+    bool reduced = pc.mode == 2;
+    float rate = reduced ? liveRates[k] : grid.world.rates[k];
+    float sheet = reduced ? dot(sheetFit[k], grid.world.diffuse) : grid.world.diffuse[k];
+    float faceWeight = reduced ? dot(boundaryFit[k], grid.world.boundary) : grid.world.boundary[k];
+    float volume = reduced ? dot(localFit[k], grid.world.volume) : grid.world.volume[k];
+    vec3 mu = sigma + rate;
+    vec3 source = vec3(0.);
+    float opening = 0.;
+    if (!wall) {
+        if (pc.bounce == 0) {
+            float w = sheet * rate * scale;
+            source = spectrum(m.emission) * w + spectrum(m.body) * (volume * scale) + projected(j, 0);
+            opening = tail(m.response) * w;
+        } else {
+            source = last.light[i].mean.rgb * sigma * spectrum(m.response);
+        }
+    }
+    Cell cell;
+    // The two exponential terms of the fluorescence kernel ride alongside
+    // the first two colour poles. There is no player/owner lookup here.
+    float coatRate = sigma.g + (k == 0 ? .0075 : .20);
+    float coat = 0.;
+    if (!wall && k < 2) {
+        coat = pc.bounce == 0 ? tail(m.emission) * scale * (k == 0 ? 1.12554 : -.91489)
+                              : last.light[i].mean.a * sigma.g * spectrum(m.response).g;
+    }
+    cell.optical = uvec4(pack4(vec4(mu, coatRate)), pack4(vec4(source, coat)));
+    uvec4 links = uvec4(0u);
+    vec4 tr = vec4(1.);
+    uint flags = base.x;
+    for (int a = 0; a < 2; ++a) {
+        vec4 face[2];
+        for (int b = 0; b < 2; ++b) {
+            int s = a * 2 + b;
+            face[b] = vec4(0.);
+            ivec2 q = p + axis[s];
+            if (!inside(q))
+                continue;
+            uvec4 other = layoutMap.tag[q.y * WIDTH + q.x];
+            flags |= other.x << (5 + 5 * s);
+            links[s] = (b == 0 ? base : other)[1 + a];
+            int n = address(q);
+            Material near = grid.cells[n];
+            if (wall != boundary(near)) {
+                // Two crossings of a sheet give the authored transmission.
+                float tau = tail(wall ? m.medium : near.medium);
+                tr[s] = sqrt(tau);
+                if (!wall) {
+                    int leaving = s ^ 1;
+                    if (pc.bounce == 0)
+                        face[b].rgb = (1. - tau) * (spectrum(near.emission) * (faceWeight * scale) +
+                                                 projected(n, 1 + leaving));
+                    else
+                        // s points towards the wall. Flux reaching it came
+                        // from the opposite hemisphere of this receiver.
+                        face[b] = last.light[i].face[leaving] * spectrum(near.response).rgbg;
+                }
+            }
+        }
+        cell.surface[a] = uvec4(pack4(face[0]), pack4(face[1]));
+        cell.lobes[a] = uvec4(0u);
+        if (!wall && pc.bounce == 0)
+            cell.lobes[a] = uvec4(pack4(vec4(projected(j, 1 + 2 * a), opening)),
+                                  pack4(vec4(projected(j, 2 + 2 * a), opening)));
+    }
+    cell.route = uvec4(flags, links.x | (links.y << 16u), links.z | (links.w << 16u), packUnorm4x8(tr));
+    emit.data[i] = cell;
+}

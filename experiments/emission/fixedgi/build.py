@@ -128,6 +128,23 @@ def columns():
     shader("columns", read(HERE / "sweep.comp"))
 
 
+def beam():
+    from beam.bins import constants, reduced_spectrum
+
+    folder = HERE / "beam"
+    includes = {
+        "common.glsl": read(folder / "common.glsl"),
+        "packet.glsl": read(folder / "packet.glsl"),
+        "bins.glsl": constants(),
+        "spectrum.glsl": reduced_spectrum(),
+    }
+    for part in ("layout", "prepare", "sweep", "scatter", "resolve"):
+        source = read(folder / (part + ".comp"))
+        for name, body in includes.items():
+            source = source.replace(f'#include "{name}"', body)
+        shader("beam-" + part, source, ["DEPTH=9"] if part == "sweep" else [])
+
+
 if __name__ == "__main__":
     for task in sys.argv[1:] or [
         "host",
@@ -140,6 +157,7 @@ if __name__ == "__main__":
         "receiver",
         "interface",
         "igpu",
+        "beam",
     ]:
         if task == "host":
             host()
@@ -153,6 +171,8 @@ if __name__ == "__main__":
             columns()
         elif task == "igpu":
             igpu()
+        elif task == "beam":
+            beam()
         elif task in ("classify", "line", "receiver", "interface"):
             shader(task, read(HERE / (task + ".comp")))
         else:

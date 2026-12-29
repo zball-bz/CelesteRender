@@ -1,0 +1,109 @@
+#version 450
+#include "common.glsl"
+#include "packet.glsl"
+#include "bins.glsl"
+
+// One workgroup per water/air edge, one lane per side, tangent sign and
+// direction bin. Read the two incident fans, then gather into the two
+// outgoing fans. No scatter atomics or order-dependent radiance sums.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Edges {
+    EDGE_BANK;
+} bank;
+layout(std430, binding = 1) readonly buffer InputFlux {
+    Packet p[];
+} hit;
+layout(std430, binding = 2) writeonly buffer OutputFlux {
+    Packet p[];
+} launch;
+
+shared Packet incoming[64];
+shared vec4 broad[64], sharp[64];
+
+// Signed tangent coordinate: sign(v_t) * 9 * (n v_t)^2. The grid face
+// owns a hemisphere. Clip a shading normal's backfacing result to grazing
+// rather than creating a second ray through the staircase behind the mesh.
+float coordinate(vec2 v, int m) {
+    float tangent = v.y <= 0. ? sign(v.x) : v.x;
+    return sign(tangent) * min(float(m) - .0001, float(m) * tangent * tangent);
+}
+vec4 redirect(float p, int m, int other, vec2 normal) {
+    if (normal.x == 0.) {
+        float t = transmission[int(abs(p))];
+        return vec4(p, p, 1. - t, t);
+    }
+    float t = sign(p) * sqrt(abs(p) / float(m));
+    vec2 ray = vec2(t, sqrt(max(0., 1. - t * t)));
+    float c = dot(ray, normal);
+    if (c <= 0.)
+        return vec4(p, 0., 1., 0.);
+    vec2 mirror = ray - 2. * c * normal;
+    float r = coordinate(vec2(mirror.x, -mirror.y), m);
+    float eta = sqrt(float(m) / float(other));
+    float ct2 = 1. - eta * eta * (1. - c * c);
+    if (ct2 <= 0.)
+        return vec4(r, 0., 1., 0.);
+    float ct = sqrt(ct2);
+    vec2 through = eta * ray + (ct - eta * c) * normal;
+    float rs = (eta * c - ct) / (eta * c + ct);
+    float rp = (c - eta * ct) / (c + eta * ct);
+    float f = .5 * (rs * rs + rp * rp);
+    return vec4(r, coordinate(through, other), f, 1. - f);
+}
+
+void deposit(inout Beam dst, vec3 flux, vec2 span, float p, float target, bool y) {
+    if (floor(p) != floor(target))
+        return;
+    float u = clamp(abs(p) - abs(target) + .5, 0., 1.);
+    addPencil(dst, flux, span, y ? u : 1. - u);
+}
+
+void main() {
+    uint e = gl_WorkGroupID.x;
+    if (e >= bank.count)
+        return;
+    uvec4 desc = bank.edges[e];
+    bool y = desc.x == 1u;
+    vec2 normal = normalize(unpackHalf2x16(desc.z));
+    int lane = int(gl_LocalInvocationIndex), side = lane / 32, k = lane & 15;
+    int m = int(desc.y) != side ? 16 : 9;
+    int bin = y ? k : m - 1 - k;
+    float tangent = (lane & 16) == 0 ? 1. : -1.;
+    if (side != 0)
+        normal.x = -normal.x;
+    int id = int(e) * 64 + lane;
+    incoming[lane] = hit.p[id];
+    float target = tangent * (float(bin) + .5);
+    if (k < m) {
+        float u = unpackBeam(incoming[lane]).offset;
+        broad[lane] = redirect(target, m, 25 - m, normal);
+        sharp[lane] = redirect(tangent * (float(bin) + (y ? u : 1. - u)), m, 25 - m, normal);
+    }
+    barrier();
+    Beam result = dark();
+    if (k < m) {
+        for (int i = 0; i < 64; i++) {
+            bool reflected = (i / 32) == side;
+            if ((i & 15) >= (reflected ? m : 25 - m))
+                continue;
+            if (!reflected && desc.w == 0u)
+                continue; // the forward scan already delivered this transmission
+            vec4 a = broad[i], b = sharp[i];
+            float p = reflected ? a.x : a.y;
+            float amp = reflected ? a.z : a.w;
+            float q = reflected ? b.x : b.y;
+            float spec = reflected ? b.z : b.w;
+            float w = max(0., 1. - abs(target - clamp(p, .5 - float(m), float(m) - .5)));
+            // Preserve an integrated component and its sub-bin characteristic.
+            // The two carry complementary weights; neither adds energy.
+            if (w > 0. || floor(q) == floor(target)) {
+                Beam source = unpackBeam(incoming[i]);
+                result.wide += source.wide * vec4(.5, .5, .5, 1.) * (amp * w);
+                deposit(result, source.wide.rgb * (.5 * amp), vec2(0., 1.), p, target, y);
+                vec2 span = ((lane ^ i) & 16) == 0 ? source.span : 1. - source.span.yx;
+                deposit(result, source.pencil * spec, span, q, target, y);
+            }
+        }
+    }
+    launch.p[id] = packBeam(result);
+}

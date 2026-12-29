@@ -1,0 +1,172 @@
+#version 450
+#include "common.glsl"
+#include "packet.glsl"
+#include "bins.glsl"
+
+// t=x+y, r=x in the quadrant's own coordinate system. Only (t-1,r-1)
+// and (t-1,r) are predecessors. Each strip duplicates DEPTH-1 lanes on
+// the left; only the interior lanes own flux, faces and outgoing carries.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 0) readonly buffer Sources {
+    Cell data[];
+} emit;
+layout(std430, binding = 1) buffer Strips {
+    Packet p[];
+} carry;
+layout(std430, binding = 2) readonly buffer Scattered {
+    Packet p[];
+} launch;
+layout(std430, binding = 3) writeonly buffer IncidentFlux {
+    Packet p[];
+} hit;
+layout(std430, binding = 4) writeonly buffer Quadrants {
+    Moments data[];
+} sectors;
+layout(std430, binding = 5) readonly buffer Edges {
+    EDGE_BANK;
+} bank;
+const int L = 16 * ANGLES;
+shared Packet horizontal[2 * L], vertical[2 * L];
+// Four lanes integrate a quadrant. Double buffering lets the next diagonal
+// start writing before the last owner has finished reducing this one.
+shared Moments partial[2 * (17 - DEPTH) * 4];
+
+uint faceId(uint word, int side) {
+    return (word >> (16 * side)) & 65535u;
+}
+int slot(uint id, int side, int tangent, int k) {
+    return ((int(id & SLOT) - 1) * 4 + side * 2 + tangent) * ANGLES + k;
+}
+vec4 pair(uvec4 v, int side) {
+    return unpack4(side == 0 ? v.xy : v.zw);
+}
+float exiting(vec2 segment, float dy) {
+    return clamp((segment.y + dy - 1.) / max(1.e-7, segment.y - segment.x), 0., 1.);
+}
+void propagate(Beam f, Beam g, vec4 attenuation, vec4 emission, int m, int k, vec4 arc,
+               out Beam right, out Beam down) {
+    right = dark();
+    down = dark();
+    // The projected measure crossing to the other axis is integral min(cos,sin).
+    vec2 swap = arc.z / arc.xy;
+    right.wide = (f.wide * (1. - swap.x) + g.wide * swap.y) * attenuation + emission * arc.x;
+    down.wide = (f.wide * swap.x + g.wide * (1. - swap.y)) * attenuation + emission * arc.y;
+    if (pc.bounce == 0)
+        return; // all beam launches are produced by the interface pass
+
+    // Clip a pencil to the two exits. A bend reverses the local position
+    // coordinate. The angular residual, unlike the position, is unchanged.
+    float u = float(k) + f.offset, v = float(k) + g.offset;
+    float dy = sqrt((float(m) - u) / u), dx = sqrt(v / (float(m) - v));
+    float rise = exiting(f.span, dy), across = exiting(g.span, dx);
+    vec3 left = f.pencil * attenuation.rgb, top = g.pencil * attenuation.rgb;
+    addPencil(right, (1. - rise) * left, f.span + dy, f.offset);
+    addPencil(right, across * top, (1. - g.span.yx) / dx, g.offset);
+    addPencil(down, rise * left, (1. - f.span.yx) / dy, f.offset);
+    addPencil(down, (1. - across) * top, g.span + dx, g.offset);
+}
+void main() {
+    int k = int(gl_LocalInvocationID.x), lane = int(gl_LocalInvocationID.y);
+    int quadrant = int(gl_WorkGroupID.z), sx = quadrant & 1, sy = quadrant >> 1;
+    int x = pc.first + int(gl_WorkGroupID.x) * (17 - DEPTH) + lane - (DEPTH - 1);
+    int gx = sx == 0 ? x : WIDTH - 1 - x;
+    bool owner = lane >= DEPTH - 1;
+    int plane = 4 * WIDTH * ANGLES * 2;
+    int base = (quadrant * WIDTH + x) * 2 * ANGLES;
+    int restart = pc.parity * plane + base;
+    for (int z = 0; z < DEPTH; z++) {
+        int y = pc.diagonal + z - x;
+        int gy = sy == 0 ? y : HEIGHT - 1 - y;
+        bool live = x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT && lane >= z;
+        int i = gy * WIDTH + gx;
+        uvec4 tag = live ? emit.data[i].route : uvec4(0u);
+        int m = int(tag.x & 31u);
+        int mx = int((tag.x >> (5 + (1 - sx) * 5)) & 31u);
+        int my = int((tag.x >> (15 + (1 - sy) * 5)) & 31u);
+        int prev = ((z + 1) & 1) * L + lane * ANGLES;
+        int here = (z & 1) * L + lane * ANGLES + k;
+        Packet outX = packBeam(dark()), outY = packBeam(dark());
+        if (live && k < m) {
+            Beam f = dark(), g = dark();
+            uint ix = faceId(tag.y, 1 - sx), iy = faceId(tag.z, 1 - sy);
+            // Flat interfaces preserve optical tangent momentum. A captured
+            // curved crossing is consumed exactly once, in the interface pass.
+            int j = k + mx - m;
+            if (x > 0 && j >= 0 && (ix == 0u || (ix & STRAIGHT) != 0u)) {
+                f = unpackBeam(z == 0 ? carry.p[restart - 2 * ANGLES + j] : horizontal[prev - ANGLES + j]);
+                if (ix != 0u)
+                    scaleBeam(f, transmission[m - 1 - k]);
+            }
+            if (y > 0 && k < my && (iy == 0u || (iy & STRAIGHT) != 0u)) {
+                g = unpackBeam(z == 0 ? carry.p[restart + ANGLES + k] : vertical[prev + k]);
+                if (iy != 0u)
+                    scaleBeam(g, transmission[k]);
+            }
+            if (pc.bounce != 0) {
+                if (ix != 0u)
+                    mergeBeam(f, unpackBeam(launch.p[slot(ix, 1 - sx, sy, k)]));
+                if (iy != 0u)
+                    mergeBeam(g, unpackBeam(launch.p[slot(iy, 1 - sy, sx, k)]));
+            }
+            vec4 tr = unpackUnorm4x8(tag.w);
+            scaleBeam(f, tr[1 - sx]);
+            scaleBeam(g, tr[3 - sy]);
+            vec4 arc = geometry[(m == 9 ? 0 : 16) + k];
+            f.wide += pair(emit.data[i].surface[0], 1 - sx) * arc.x;
+            g.wide += pair(emit.data[i].surface[1], 1 - sy) * arc.y;
+            vec4 mu = unpack4(emit.data[i].optical.xy);
+            vec4 light = unpack4(emit.data[i].optical.zw);
+            if (pc.bounce == 0) {
+                vec3 sky = bank.sky[(m == 9 ? 0 : 64) + quadrant * ANGLES + k].rgb;
+                vec4 a = pair(emit.data[i].lobes[0], sx), b = pair(emit.data[i].lobes[1], sy);
+                light.rgb += sky * a.w + (a.rgb * arc.x + b.rgb * arc.y) / (arc.w * (arc.x + arc.y));
+            }
+            vec4 att = exp(-mu * arc.w);
+            vec4 gain = (1. - att) / max(mu, vec4(1.e-8));
+            Beam a, b;
+            propagate(f, g, att, gain * light, m, k, arc, a, b);
+            outX = packBeam(a);
+            outY = packBeam(b);
+        }
+        horizontal[here] = outX;
+        vertical[here] = outY;
+        if (owner && live) {
+            uint ix = faceId(tag.y, sx), iy = faceId(tag.z, sy);
+            if (ix != 0u)
+                hit.p[slot(ix, sx, sy, k)] = outX;
+            if (iy != 0u)
+                hit.p[slot(iy, sy, sx, k)] = outY;
+        }
+        barrier();
+        int head = ((z & 1) * (17 - DEPTH) + lane - (DEPTH - 1)) * 4;
+        if (owner && live && k < 4) {
+            Moments result = Moments(vec4(0.), vec4(0.), vec4(0.), 0.);
+            for (int j = 0; j < ANGLES; j += 4) {
+                Beam a = unpackBeam(horizontal[here + j]), b = unpackBeam(vertical[here + j]);
+                vec4 fx = a.wide + vec4(a.pencil, 0.), fy = b.wide + vec4(b.pencil, 0.);
+                float chord = geometry[(m == 9 ? 0 : 16) + j + k].w;
+                result.J += (fx + fy) * chord;
+                result.pencil += dot(a.pencil + b.pencil, vec3(.21, .72, .07)) * chord;
+                result.X += fx;
+                result.Y += fy;
+            }
+            partial[head + k] = result;
+        }
+        barrier();
+        if (owner && live && k == 0) {
+            Moments result = partial[head];
+            for (int j = 1; j < 4; ++j) {
+                result.J += partial[head + j].J;
+                result.X += partial[head + j].X;
+                result.Y += partial[head + j].Y;
+                result.pencil += partial[head + j].pencil;
+            }
+            sectors.data[quadrant * CELLS + i] = result;
+        }
+        if (z == DEPTH - 1 && owner && live) {
+            int dst = (1 - pc.parity) * plane + base;
+            carry.p[dst + k] = outX;
+            carry.p[dst + ANGLES + k] = outY;
+        }
+    }
+}

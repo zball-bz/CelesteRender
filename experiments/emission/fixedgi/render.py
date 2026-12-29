@@ -9,12 +9,14 @@ from PIL import Image
 from lab import OUT, frame, run
 
 FAMILIES = {"1A": 0, "4A": 1, "5A": 0, "6A": 2, "8A": 0}
-PROFILES = ("material", "packed", "balanced", "quality", "economy")
+PROFILES = ("material", "packed", "balanced", "quality", "economy", "beam", "beam-flat", "beam-live")
 
 
 def replay_material(model, source, numbers, profile="material", guard=64):
     if not re.fullmatch("[a-z0-9-]+", source) or profile not in PROFILES:
         raise ValueError("Bad capture or material profile")
+    if profile.startswith("beam") and model != 2:
+        raise ValueError("Beam replay requires a 6A capture")
     if guard not in (40, 64) or any(n < 0 for n in numbers):
         raise ValueError("Bad guard or frame")
     for start in range(0, len(numbers), 24):

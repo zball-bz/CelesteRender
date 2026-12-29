@@ -3,10 +3,11 @@
 #include "profile.hpp"
 #include "fixed.hpp"
 #include "igpu/pipeline.hpp"
+#include "beam/pipeline.hpp"
 #include <thread>
 
-struct Lab : Pipelines {
-    using Pipelines::Pipelines;
+struct Lab : BeamPipelines {
+    using BeamPipelines::BeamPipelines;
 
     void solve(const string &m, bool timing) {
         if (timing)
@@ -67,8 +68,14 @@ struct Lab : Pipelines {
     void save(const string &method, const fs::path &file, bool compact) {
         solve(method, false);
         U bytes = (2 * P + 11 * pitch()) * 16;
-        pass("Read", [&] { CR(api.CopyBuffer(c, field.resource, 0, readback.resource, 0, bytes)); });
+        pass("Read", [&] {
+            CR(api.CopyBuffer(c, field.resource, 0, readback.resource, 0, bytes));
+            if (isBeam(method))
+                CR(api.CopyBuffer(c, edgeBank.resource, 0, edgeCount.resource, 0, edgeCount.bytes));
+        });
         finish();
+        if (isBeam(method))
+            checkEdges();
         const void *raw = nullptr;
         CR(api.MapReadback(c, readback.resource, &raw));
         std::ofstream stream(file, std::ios::binary);

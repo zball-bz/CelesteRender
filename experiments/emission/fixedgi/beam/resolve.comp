@@ -1,0 +1,67 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+} grid;
+layout(std430, binding = 1) readonly buffer Quadrants {
+    Moments data[];
+} sectors;
+layout(std430, binding = 2) writeonly buffer Current {
+    Incident light[];
+} last;
+layout(std430, binding = 3) buffer Field {
+    vec4 data[];
+} field;
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= CELLS)
+        return;
+    ivec2 p = ivec2(i % WIDTH, i / WIDTH);
+    Incident current;
+    current.mean = vec4(0.);
+    float pencil = 0.;
+    for (int j = 0; j < 4; j++)
+        current.face[j] = vec4(0.);
+    if (!boundary(grid.cells[address(p)])) {
+        for (int q = 0; q < 4; q++) {
+            Moments m = sectors.data[q * CELLS + i];
+            current.mean += m.J / (2. * PI);
+            pencil += m.pencil / (2. * PI);
+            // Directions in the receiver ABI point towards the source.
+            current.face[1 - (q & 1)] += .5 * m.X;
+            current.face[3 - (q >> 1)] += .5 * m.Y;
+        }
+    }
+    last.light[i] = current;
+    ivec2 shape = ivec2(320, 180) + 2 * pc.guard;
+    p -= pc.pad - pc.guard;
+    if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, shape)))
+        return;
+    int pitch = shape.x * shape.y;
+    int dest = 2 * P + p.y * shape.x + p.x;
+    int first = pc.bounce == 0 ? 0 : 5;
+    bool finalBand = pc.order == (pc.mode == 2 ? 1 : 3);
+    // Stored response poles may have different signs. Keep all of them
+    // through specular paths; only physical totals can be clamped.
+    for (int j = 0; j < 5; ++j) {
+        int index = dest + (first + j) * pitch;
+        vec4 a = (j == 0 ? current.mean : current.face[j - 1]) * grid.world.units.x;
+        if (pc.order != 0 || pc.bounce > 1)
+            a += field.data[index];
+        if (finalBand && (pc.bounce == 0 || pc.bounce == 3))
+            a = max(a, vec4(0.));
+        field.data[index] = a;
+    }
+    int index = dest + 10 * pitch;
+    float e = pencil * grid.world.units.x;
+    if (pc.order > 0 || pc.bounce > 0)
+        e += field.data[index].x;
+    if (finalBand && pc.bounce == 3)
+        e = max(0., e);
+    // Both display inputs contain the same measured value: the legacy
+    // perturbation-minus-flat boost is identically zero for this solver.
+    field.data[index] = vec4(e, e, 0., 0.);
+}

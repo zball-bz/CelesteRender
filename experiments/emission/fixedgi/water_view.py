@@ -37,11 +37,8 @@ def curves(s, sign):
     return height[span], active[span], slope[span]
 
 
-def write_interface(s, prefix):
-    """Capture adapter: two heights per connected refractor and column."""
-    from material import InterfaceField
-
-    field = InterfaceField(s.material)
+def interface_samples(s):
+    """Visible wet/dry crossings, including the halo and underside tension."""
     pad = (s.material.shape[1] - W) // 2
     x = np.arange(W + 2 * pad)
     for b in s.interfaces:
@@ -51,7 +48,16 @@ def write_interface(s, prefix):
         active = b.active & (row == h + pad) & (air == row - b.sign)
         active &= (s.material[row, x] == b.index) & (s.material[air, x] == 0)
         active &= (s.grid[air, x, 1] & 1) == 0
-        field.add(b.index, b.sign, h, np.gradient(gaussian_filter1d(b.y, 1.25)), active)
+        yield b, h, np.gradient(gaussian_filter1d(b.y, 1.25)), active
+
+
+def write_interface(s, prefix):
+    """Capture adapter: two heights per connected refractor and column."""
+    from material import InterfaceField
+
+    field = InterfaceField(s.material)
+    for b, h, slope, active in interface_samples(s):
+        field.add(b.index, b.sign, h, slope, active)
     field.write(prefix)
 
 
@@ -120,13 +126,15 @@ def display(c, s, d, v, field):
         reflection=zeros(),
         mx=X.copy(),
         my=Y.copy(),
-        ray=s.rays[..., 3].astype("f4") / 255.0,
+        # The legacy display expects a shaft mask. Never feed it the
+        # game's decorative diagonal ray mesh: light comes from GI.
+        ray=zeros(),
         flux=zeros(),
         stripes=zeros(),
     )
     for sign in (1, -1):
         layer(m, s, sign)
-    m.ray[~s.water] = m.depth[~s.water] = 0.0
+    m.depth[~s.water] = 0.0
     m.flux = vertical[3]
     m.stripes = np.clip(vertical[3] - vertical[4], -0.5, 1.8)
     base = c.body_world(s, d, v, c.DEFAULT)
@@ -135,7 +143,7 @@ def display(c, s, d, v, field):
     # Coating conversion efficiency (no contribution to transport).
     excitation = COATING_YIELD * vertical[2]
     response = np.repeat(excitation[..., None], 3, axis=2)
-    image, _, _ = c.shade_water(s, d, base, m, response[None], {**c.DEFAULTS, "power": 1.0})
+    image, _, _ = c.shade_water(s, d, base, m, response[None], {**c.DEFAULTS, "rays": 0.0, "power": 1.0})
     if not np.isfinite(image).all() or image.min() < -1.0e-5:
         raise ValueError("Invalid optical display")
     return s.compose(c.knee(image, k=0.61))
