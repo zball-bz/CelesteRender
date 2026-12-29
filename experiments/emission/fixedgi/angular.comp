@@ -1,0 +1,62 @@
+#version 450
+// Project a material's environment map into cone moments. Build the finest
+// tents once, then restrict with the same half weights as the adjoint.
+layout(local_size_x = 128) in;
+#include "optics.glsl"
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(std430, binding = 1) buffer Cones {
+    vec4 data[];
+}
+table;
+layout(push_constant) uniform Index {
+    int n;
+}
+pc;
+
+vec4 integrand(float slope, int b) {
+    float norm = inversesqrt(1. + slope * slope);
+    vec2 u = vec2(norm, slope * norm);
+    float chord = .96043387 + (1.3582586 - .96043387) * abs(slope);
+    float w = 2. * norm * norm / chord;
+    int k = (b - 1) & 3;
+    vec2 d = k < 2 ? u : u.yx;
+    if ((k & 1) != 0)
+        d = -d;
+    if (b > 4) {
+        vec4 l = grid.world.direction;
+        w *= l.w * pow(max(dot(l.xy, d), 0.), l.z);
+    } else if (b > 0)
+        w *= d.y;
+    return w * vec4(1., u.x, max(0., u.y), max(0., -u.y));
+}
+void main() {
+    int b = int(gl_GlobalInvocationID.y);
+    int n = pc.n, a = int(gl_GlobalInvocationID.x) - n;
+    if (a > n)
+        return;
+    int i = b * 6144 + 4 * n + a;
+    if (n == 1024) {
+        vec4 sum = vec4(0.);
+        for (int side = -1; side <= 1; side += 2) {
+            if (abs(a + side) > n)
+                continue;
+            for (int j = 0; j < 2; j++) {
+                float f = j == 0 ? .2113248654 : .7886751346;
+                sum += (.5 * (1. - f) / float(n)) * integrand((float(a) + float(side) * f) / float(n), b);
+            }
+        }
+        table.data[i] = sum;
+    } else {
+        int p = b * 6144 + 8 * n + 2 * a;
+        vec4 sum = table.data[p];
+        if (a > -n)
+            sum += .5 * table.data[p - 1];
+        if (a < n)
+            sum += .5 * table.data[p + 1];
+        table.data[i] = sum;
+    }
+}

@@ -1,0 +1,145 @@
+#version 450
+// A display-only step downstream of transport. No storage writes back to light fields.
+// The two blur radii are screen pixels, not light transport lengths.
+layout(local_size_x=16,local_size_y=8) in;
+const int W=320,H=180,P=W*H;
+layout(std430,set=0,binding=0) readonly buffer Scene { uint data[]; } scene;
+layout(std430,set=0,binding=1) readonly buffer Layers { vec4 data[]; } field;
+layout(std430,set=0,binding=2) readonly buffer Emission { uvec4 values[]; } src;
+layout(std430,set=0,binding=3) buffer Output {
+    vec4 nearX[P];
+    vec4 farX[P];
+    uint rgba[P];
+} screen;
+layout(push_constant) uniform Settings {
+    uint passIndex;
+#ifdef FLATLIGHT
+    float exposure;
+#else
+    float ambient;
+#endif
+    float visible;
+    float power;
+    float bounce;
+    float bloom;
+    float relief;
+    uint view;
+} pc;
+
+vec3 linearize(vec3 v) {
+    return mix(v/12.92,pow((v+.055)/1.055,vec3(2.4)),greaterThan(v,vec3(.04045)));
+}
+vec3 encode(vec3 v) {
+    v=clamp(v,0.,1.);
+    return mix(12.92*v,1.055*pow(v,vec3(1./2.4))-.055,greaterThan(v,vec3(.0031308)));
+}
+vec3 selfLight(int i) {return uintBitsToFloat(src.values[i].yzw)*pc.visible;}
+float peak(vec3 v) {return max(v.r,max(v.g,v.b));}
+#ifdef FLATLIGHT
+vec3 radiance(int i) {
+    return pc.exposure*(selfLight(i)+pc.power*(field.data[i].rgb+pc.bounce*field.data[P+i].rgb));
+}
+vec3 shoulder(vec3 v) {
+    float p=peak(v);
+    if(p<=0.)return vec3(0.);
+    if(p<.075) {
+        // Zero-preserving shadow curve. Both value and slope join the
+        // midtones at the pivot. No invented light at zero irradiance.
+        float t=p/.075;
+        return v*(pow(t,-.47)*(.53+.47*t));
+    }
+    if(p<=.60)return v;
+    float h=p-.60;
+    vec3 hue=v*((.60+.40*h/(.40+h))/p);
+    vec3 excess=max(v-.60,vec3(0.));
+    vec3 channel=min(v,vec3(.60))+.40*excess/(.40+excess);
+    return mix(hue,channel,.44*smoothstep(1.,5.,p));
+}
+#endif
+vec3 bright(int i) {
+#ifdef FLATLIGHT
+    vec3 v=radiance(i);
+    return v*max(0.,1.-1./max(peak(v),.0001));
+#else
+    vec3 v=selfLight(i);
+    return v*max(0.,1.-.62/max(peak(v),.0001));
+#endif
+}
+vec3 optics(ivec2 p,int index) {
+    vec3 a=vec3(0.),b=vec3(0.);
+    float nearSum=0.,farSum=0.;
+    for(int k=-11;k<=11;k++){
+        float d2=float(k*k);
+        float narrow=abs(k)>4 ? 0. : exp(-.5*d2/(1.65*1.65));
+        float wide=exp(-.5*d2/(4.75*4.75));
+        nearSum+=narrow;
+        farSum+=wide;
+        if(pc.passIndex==0u) {
+            if(p.x+k<0 || p.x+k>=W)continue;
+            vec3 v=bright(index+k);
+            a+=narrow*v;
+            b+=wide*v;
+        } else {
+            if(p.y+k<0 || p.y+k>=H)continue;
+            a+=narrow*screen.nearX[index+k*W].rgb;
+            b+=wide*screen.farX[index+k*W].rgb;
+        }
+    }
+    a/=nearSum;
+    b/=farSum;
+    if(pc.passIndex==0u) {
+        screen.nearX[index]=vec4(a,0.);
+        screen.farX[index]=vec4(b,0.);
+    }
+    return pc.bloom*(.7*a+.3*b);
+}
+vec3 resolve(int i,vec3 glow) {
+#ifdef FLATLIGHT
+    // Scatter, do not duplicate, the bright fraction. The actor is a protected
+    // gameplay sprite, but its opacity took part in the preceding passes.
+    if((scene.data[2*P+i]&512u)!=0u)return unpackUnorm4x8(scene.data[i]).rgb;
+    return encode(shoulder(radiance(i)-pc.bloom*bright(i)+glow));
+#else
+    vec3 E=selfLight(i);
+#ifdef CORE8A
+    // The Core viewer compares material vs painted reflectance, not geometry.
+    vec3 D=pc.power*field.data[i].rgb;
+    vec3 B=pc.power*pc.bounce*mix(field.data[10*P+i].rgb,field.data[2*P+i].rgb,pc.relief);
+#else
+    vec3 D=pc.power*mix(field.data[P+i].rgb,field.data[i].rgb,pc.relief);
+    vec3 B=pc.power*pc.bounce*field.data[2*P+i].rgb;
+#endif
+    if(pc.view>0u) {
+        vec3 diagnostic=pc.view==1u ? E : pc.view==2u ? D*2. : pc.view==3u ? B*80. : glow*3.;
+#ifdef CORE8A
+        if(pc.view==5u)diagnostic=field.data[7*P+i].rgb*24.;
+        if(pc.view==6u)diagnostic=field.data[9*P+i].rgb*(80.*pc.power*pc.bounce);
+#endif
+        return encode(diagnostic/(1.+peak(diagnostic)));
+    }
+    uint flags=(scene.data[2*P+i]>>8u)&255u;
+    vec4 art=unpackUnorm4x8(scene.data[i]);
+    vec3 bg=unpackUnorm4x8(src.values[i].x).rgb;
+    vec3 original=round(clamp(art.rgb+(1.-art.a)*bg,0.,1.)*255.)/255.;
+    if((flags&2u)!=0u)return original;
+    bool surface=(flags&48u)!=0u||(src.values[i].x>>24u)!=0u;
+    float fill=pc.ambient;
+#ifdef CORE8A
+    // Only front fill is occluded. Neither emissive surfaces nor the light
+    // already traced through the player is multiplied by this term. At unit
+    // ambient the unlit reference must still reproduce the source exactly.
+    fill-=min(fill,1.-fill)*field.data[2*P+i].a;
+#endif
+    vec3 base=linearize(original)*(surface?fill:1.);
+    vec3 room=max(vec3(.00001),1.-base);
+    vec3 energy=D+B+E+glow;
+    return encode(base+room*(1.-exp(-energy/room)));
+#endif
+}
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(p.x>=W || p.y>=H)return;
+    int i=p.y*W+p.x;
+    vec3 glow=optics(p,i);
+    if(pc.passIndex==1u)screen.rgba[i]=packUnorm4x8(vec4(resolve(i,glow),1.));
+}

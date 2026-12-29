@@ -1,0 +1,73 @@
+#version 450
+layout(local_size_x = 128) in;
+#include "optics.glsl"
+// The same albedo field couples every direction of every diffuse return.
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(std430, binding = 1) readonly buffer Fields {
+    vec4 data[];
+}
+field;
+layout(std430, binding = 2) writeonly buffer Scratch {
+    uvec4 data[];
+}
+scratch;
+layout(push_constant) uniform PC {
+    int col;
+    int passN;
+    int unused;
+    int option;
+}
+pc;
+#define W (320 + 2 * pc.option)
+#define H (180 + 2 * pc.option)
+#define N (W * H)
+int fid(ivec2 p, int plane) {
+    return 2 * P + (plane - 2) * N + p.y * W + p.x;
+}
+bool inside(ivec2 p) {
+    return p.x >= 0 && p.x < W && p.y >= 0 && p.y < H;
+}
+int side(ivec2 n) {
+    return n.x > 0 ? 0 : (n.x < 0 ? 1 : n.y > 0 ? 2 : 3);
+}
+vec4 emitFace(ivec2 p, ivec2 normal, int prior) {
+    ivec2 a = p + normal;
+    if (!inside(a))
+        return vec4(0.);
+    int face = side(normal);
+    vec4 f = field.data[fid(a, 3 + face)];
+    if (prior != 0)
+        f += field.data[fid(a, prior + face)];
+    return f;
+}
+vec4 incident(ivec2 p, int prior) {
+    vec4 J = field.data[fid(p, 2)];
+    if (prior != 0)
+        J += field.data[fid(p, 7)];
+    return J;
+}
+// Pre-integrate the isotropic volume and four incident BRDFs once per
+// cell, not once per heading, stripe overlap and spectral order.
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= N)
+        return;
+    ivec2 p = ivec2(i % W, i / W);
+    Material m = grid.cells[atGrid(p + 96 - pc.option)];
+    int prior = pc.passN == 1 ? 0 : 8;
+    vec3 rho = spectrum(m.response);
+    vec4 response = vec4(rho, dot(rho, vec3(.22, .57, .21))) / grid.world.units.x;
+    vec4 S = incident(p, prior) * response;
+    const ivec2 outward[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+    int first = 2 * 8 * 512 * 4 * 4;
+    scratch.data[first + i] = uvec4(m.medium, pack4(S));
+    for (int k = 0; k < 2; k++) {
+        vec4 a = response * emitFace(p, outward[2 * k], prior);
+        vec4 b = response * emitFace(p, outward[2 * k + 1], prior);
+        scratch.data[first + (k + 1) * N + i] = uvec4(pack4(a), pack4(b));
+    }
+}

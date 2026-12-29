@@ -1,0 +1,143 @@
+#version 450
+// Import compatibility: a fixed 4096-record adapter from captured source commands to an additive
+// field. No receiver or transport kernel traverses a light list. Signed
+// 32-bit fixed-point atomics make coincident subpixel splats deterministic.
+layout(local_size_x = 128) in;
+layout(push_constant) uniform Opt {
+    uint count, capacity, reserved, padding;
+}
+pc;
+struct Light {
+    vec4 disc;
+    vec4 power;
+    vec4 face;
+};
+layout(std430, binding = 0) readonly buffer Original {
+    Light data[];
+}
+taps;
+layout(std430, binding = 1) readonly buffer Projection {
+    vec4 data[];
+}
+table;
+layout(std430, binding = 2) buffer Temp {
+    vec4 data[];
+}
+temp;
+layout(std430, binding = 3) buffer Grid {
+    int data[];
+}
+atlas;
+layout(std430, binding = 4) readonly buffer World {
+    uint data[];
+}
+scene;
+const int P = 320 * 180, G = 512 * 372;
+const float Q = 1048576.;
+
+#ifdef FIT
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    Light s = taps.data[i];
+    // Inactive records are zeroed when the fixed staging buffer is filled.
+    float width = max(.25, s.disc.w), reach = max(.5, s.disc.z);
+    vec4 coeff = vec4(0.);
+    for (int j = 0; j < table.data.length(); j += 2) {
+        vec4 row = table.data[j];
+        float r = row.x;
+        float r2 = r * r / (reach * reach);
+        float w = inversesqrt(r * r + width * width) / (1. + .5 * r2);
+        w *= s.face.w > .5 ? 1. - smoothstep(.25, 1., r2) : float(r2 < 36.);
+        coeff += table.data[j + 1] * w;
+    }
+    temp.data[i + 1u] = coeff;
+}
+#elif defined(SCALE)
+shared float bound[128];
+void main() {
+    uint id = gl_LocalInvocationIndex;
+    float total = 0.;
+    for (uint i = id; i < pc.capacity; i += 128u) {
+        vec4 k = abs(temp.data[i + 1u]);
+        vec3 p = abs(taps.data[i].power.rgb);
+        total += max(1., max(max(k.x, k.y), max(k.z, k.w))) * max(max(p.r, p.g), p.b);
+    }
+    bound[id] = total;
+    barrier();
+    for (uint j = 64u; j > 0u; j /= 2u) {
+        if (id < j)
+            bound[id] += bound[id + j];
+        barrier();
+    }
+    if (id == 0u) {
+        // A power-of-two frame scale also keeps the half-precision
+        // interval values representable under dense illumination.
+        float shift = exp2(ceil(log2(max(1., bound[0] / 512.))));
+        temp.data[0] = vec4(shift, Q / shift, bound[0], 0.);
+    }
+}
+#else
+bool air(ivec2 p) {
+    if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(512, 372))))
+        return false;
+    return (scene.data[4 * P + 512 * p.y + p.x] & 256u) == 0u;
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    // The adapter has a bounded command buffer. Only input rasterization
+    // scales with actual non-zero areas, never path or receiver counts.
+    if (i >= pc.count)
+        return;
+    Light s = taps.data[i];
+    vec4 coeff = temp.data[1u + i];
+    vec2 position = s.disc.xy + 96.;
+    ivec2 origin = ivec2(floor(position));
+    vec2 a = fract(position);
+    int group = 0;
+    if (dot(s.face.xy, s.face.xy) > .01)
+        group = abs(s.face.x) > abs(s.face.y) ? (s.face.x > 0. ? 1 : 2) : (s.face.y > 0. ? 3 : 4);
+    // A bound emitter powers the host medium, not a second light that
+    // ignores its opacity. Free emitters with no carrier remain in space.
+    if (s.power.w > .5) {
+        uint flags = 0u;
+        ivec2 center = ivec2(floor(position + .5));
+        for (int y = -3; y <= 3; y++)
+            for (int x = -3; x <= 3; x++) {
+                ivec2 at = clamp(center + ivec2(x, y), ivec2(0), ivec2(511, 371));
+                flags |= scene.data[4 * P + 512 * at.y + at.x];
+            }
+        if ((flags & 512u) != 0u)
+            group = 5;
+    }
+    // Never distribute power to a diagonal texel across a blocked corner.
+    float weights[4], sum = 0.;
+    ivec2 mainCell = ivec2(floor(position + .5));
+    for (int j = 0; j < 4; j++) {
+        ivec2 d = ivec2(j & 1, j >> 1);
+        ivec2 p = origin + d;
+        float w = (d.x != 0 ? a.x : 1. - a.x) * (d.y != 0 ? a.y : 1. - a.y);
+        bool ok = air(p);
+        if (p.x != mainCell.x && p.y != mainCell.y)
+            ok = ok && air(ivec2(p.x, mainCell.y)) && air(ivec2(mainCell.x, p.y));
+        weights[j] = ok ? w : 0.;
+        sum += weights[j];
+    }
+    for (int j = 0; j < 4; j++) {
+        if (weights[j] <= 0.)
+            continue;
+        ivec2 p = origin + ivec2(j & 1, j >> 1);
+        int id = p.y * 512 + p.x;
+        vec3 raw = s.power.rgb * (weights[j] / sum * temp.data[0].y);
+        for (int color = 0; color < 3; color++) {
+            if (group == 5) {
+                atomicAdd(atlas.data[60 * G + id * 3 + color], int(round(raw[color])));
+                continue;
+            }
+            int base = (group * 3 + color) * G + id;
+            ivec4 v = ivec4(round(coeff * raw[color]));
+            for (int k = 0; k < 4; k++)
+                atomicAdd(atlas.data[base + 15 * G * k], v[k]);
+        }
+    }
+}
+#endif

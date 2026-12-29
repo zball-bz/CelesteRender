@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; base-uri 'none'; object-src 'none'">
+<title>CelesteRender · 发光材质实验台</title>
+<style>__STYLE__</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="icon-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></symbol>
+ <symbol id="icon-compare" viewBox="0 0 24 24"><path d="M12 2v20M9 5H3v14h6m6-14h6v14h-6M8 10l-2 2 2 2m8-4 2 2-2 2"/></symbol>
+ <symbol id="icon-save" viewBox="0 0 24 24"><path d="M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5"/></symbol>
+ <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M4 9a8 8 0 1 1 1 8M4 3v6h6"/></symbol>
+ <symbol id="icon-power" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5.8a8.3 8.3 0 1 0 11 0"/></symbol>
+</svg>
+<div class="shell">
+<header>
+ <div class="brand">
+  <svg class="logo" viewBox="0 0 28 28"><path d="M14 1v5m0 16v5M1 14h5m16 0h5M5 5l3 3m12 12 3 3M5 23l3-3M20 8l3-3" stroke-width="2"/><path d="M14 7 21 14 14 21 7 14Z" fill="currentColor" stroke="none"/></svg>
+  <b>CelesteRender</b><span>发光材质实验台</span>
+ </div>
+ <div class="actions">
+  <button id="loadPreset">载入预设</button><input type="file" id="preset" accept=".json,application/json" hidden>
+  <button id="savePreset">存为预设</button>
+  <button class="primary" id="download"><svg><use href="#icon-save"/></svg>导出 PNG</button>
+ </div>
+</header>
+<main>
+ <section class="left">
+  <div class="roomBar">
+   <div class="name"><strong id="name"></strong><span id="room"></span></div>
+   <div class="actions">
+    <div id="frames"><button id="prev" aria-label="上一帧">‹</button><span id="number">1 / 3</span><button id="next" aria-label="下一帧">›</button></div>
+    <select id="against" hidden aria-label="分屏左侧参考">
+     <option value="ambient">左 · 仅环境</option><option value="original">左 · 原画</option>
+     <option value="previous">左 · 原 GI</option><option value="selfOnly">左 · 仅自亮</option><option value="flat">左 · 同灯平面</option>
+    </select>
+    <button id="compare" aria-pressed="false"><svg><use href="#icon-compare"/></svg>分屏</button>
+   </div>
+  </div>
+  <div id="stage" tabindex="0" aria-label="点击发光像素可选中光源类别，按住空格对照基准">
+   <canvas width="320" height="180" id="screen"></canvas>
+   <span id="leftTag" hidden></span><span id="rightTag" hidden></span>
+   <div id="divider" hidden><b>‹ ›</b></div>
+   <div id="waiting">正在载入本机场景</div>
+  </div>
+  <div class="info"><span id="coords">320 × 180</span><span id="sample">点击发光像素，选中光源类别</span></div>
+  <nav id="views" aria-label="诊断图层"></nav>
+  <div id="hint"></div>
+  <div class="sceneBar"><h2>实录场景</h2><span id="numScenes"></span></div>
+  <div id="scenes"></div>
+ </section>
+ <aside>
+  <section>
+   <div class="sectionHead"><h2><svg><use href="#icon-light"/></svg>光照分解</h2><button class="subtle" id="reset"><svg><use href="#icon-reset"/></svg>还原本场景</button></div>
+   <div class="recipes" id="recipes"></div>
+   <div id="controls"></div>
+   <p class="note">自亮只改变发光像素。投光驱动直射与反弹。泛光只在画面上扩散，不会给场景补光。</p>
+  </section>
+  <section>
+   <div class="sectionHead"><h2>光源类别</h2><button class="subtle" id="enableAll">全部开启</button></div>
+   <div id="groups"></div>
+   <div id="edit" hidden>
+     <div class="sectionHead"><strong id="selected"></strong><button id="solo" aria-pressed="false">仅看此类</button></div>
+     <div class="editor" id="gainBox"></div>
+     <div class="filter"><span>线性色彩滤镜</span><button class="subtle" id="clearFilter">移除</button><input type="color" id="filter" aria-label="类别颜色滤镜"></div>
+     <span id="stats"></span>
+     <details id="maskPanel" hidden>
+      <summary>编辑自亮贴图 <span id="maskSize"></span></summary>
+      <select id="maskSelect" aria-label="自亮贴图"></select>
+      <div class="maskTools">
+        <canvas id="maskGrid" aria-label="像素蒙版，点击或拖动绘制，右键恢复"></canvas>
+        <div id="brushes"></div>
+      </div>
+      <p class="note" id="maskInfo"></p>
+      <div class="actions">
+       <button id="openMask">载入 PNG</button><button id="saveMask">导出蒙版</button><button id="resetMask">复原</button>
+       <input type="file" id="maskFile" accept="image/png" hidden>
+      </div>
+     </details>
+   </div>
+   <div id="none" hidden>无局部光源的对照帧。即使有高亮像素和旧 GI 的泛光，也不会被判成发光材料。</div>
+  </section>
+ </aside>
+</main>
+<footer><span>点击取样 · 按住空格临时对照 · 双击滑块还原</span><span>Vulkan 光照预计算 · 本地线性合成 · 320 × 180</span></footer>
+<div id="notice" role="status" hidden></div>
+</div>
+<script type="application/json" id="index">__CATALOG__</script>
+__FIELDS__
+<script>__RESOLVE__
+__UI__</script>
+</body></html>

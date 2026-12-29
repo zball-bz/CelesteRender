@@ -1,0 +1,598 @@
+#version 450
+// Bidirectional, reciprocal interval transport. Exactly one physical RGB
+// transmittance hierarchy per orientation. Each streamed spectral order
+// reuses it; there is no source list, class ID or visibility patch queue.
+layout(local_size_x = 128) in;
+#include "optics.glsl"
+layout(push_constant) uniform Config {
+    int axis, n, phase, order;
+    int pad, guard;
+}
+pc;
+#ifdef FALL
+#define GRID_BINDING 4
+#elif defined(RISE)
+#define GRID_BINDING 2
+#else
+#define GRID_BINDING 0
+#endif
+layout(std430, binding = GRID_BINDING) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+#ifdef LEAF
+layout(std430, binding = 2) readonly buffer Projection {
+    int data[];
+}
+atlas;
+#elif defined(RECEIVE)
+layout(std430, binding = 4) readonly buffer Projection {
+    int data[];
+}
+atlas;
+#endif
+const float PI = 3.141592653589793;
+const float CHORD_A = .96043387, CHORD_D = 1.3582586;
+float lambda() {
+    return grid.world.rates[pc.order];
+}
+int width() {
+    return (pc.axis == 0 ? 320 : 180) + 2 * pc.pad;
+}
+int rows() {
+    return (pc.axis == 0 ? 180 : 320) + 2 * pc.pad;
+}
+int blocks(int n) {
+    return (width() + (pc.phase & (n - 1)) + n - 1) / n;
+}
+int wrap(int v) {
+    int size = rows() + 1;
+    // Smallest supported active rectangle is 320x180.
+    if (v < 0)
+        v += size;
+    if (v < 0)
+        v += size;
+    if (v < 0)
+        v += size;
+    if (v >= size)
+        v -= size;
+    if (v >= size)
+        v -= size;
+    if (v >= size)
+        v -= size;
+    return v;
+}
+int slot(int b, int a, int v, int n) {
+    return (b * (2 * n + 1) + a + n) * (rows() + 1) + v;
+}
+void coords(int id, out int b, out int v, out int a) {
+    v = id % (rows() + 1);
+    id /= rows() + 1;
+    a = id % (2 * pc.n + 1) - pc.n;
+    b = id / (2 * pc.n + 1);
+}
+float lengthOf(int n, int a) {
+    return CHORD_A * float(n) + (CHORD_D - CHORD_A) * float(abs(a));
+}
+// A directed material can specify a non-monotonic free-path response.
+// Two damped phasors approximate a unit-mass smooth window without a
+// receiver-to-emitter search. Composition is the same affine interval join.
+// The high-frequency detector is a scalar band (green optical depth).
+// A narrow lobe has one relevant sign per major axis. The discarded half
+// is beyond 45 degrees of the axis: <= 2^-32 of peak for cos^64.
+bool along() {
+    return grid.world.direction[pc.axis] >= 0.;
+}
+vec4 phasor() {
+    const vec4 table[2] = vec4[](vec4(.05251833, .03912960, -.06033044, .21307163),
+                                 vec4(.03766381, .12291409, .05573410, -.04492184));
+    return table[pc.order & 1] * grid.world.units.z;
+}
+// Streamed orders 2,3 repurpose the two scalar slots for positive and
+// negative excitation radiance. This is a spectral channel, not a source
+// identifier. The response is nonnegative at every path length.
+bool directedBand() {
+    return pc.order < 2;
+}
+vec2 excitation() {
+    return pc.order == 2 ? vec2(.0075, 1.12554) : vec2(.20, -.91489);
+}
+vec2 cmul(vec2 a, vec2 b) {
+    return a.x * b + a.y * vec2(-b.y, b.x);
+}
+vec2 cinv(vec2 a) {
+    return vec2(a.x, -a.y) / dot(a, a);
+}
+vec2 damp(vec2 a, float d) {
+    return exp(-a.x * d) * vec2(cos(a.y * d), -sin(a.y * d));
+}
+vec2 integral(vec2 k, float d) {
+    return cmul(vec2(1., 0.) - damp(k, d), cinv(k));
+}
+int pulseBase(int n) {
+    return 8 * blocks(n) * (2 * n + 1) * (rows() + 1);
+}
+struct Beam {
+    vec3 f, b, sf, sb;
+};
+struct Interval {
+    vec3 t;
+    Beam e;
+    vec2 pulse;
+};
+Beam black() {
+    return Beam(vec3(0.), vec3(0.), vec3(0.), vec3(0.));
+}
+Interval blockRay() {
+    return Interval(vec3(0.), black(), vec2(0.));
+}
+
+#if defined(LEAF) || defined(RECEIVE)
+int cell(int u, int v) {
+    ivec2 p = (pc.axis == 0 ? ivec2(u, v) : ivec2(v, u)) + (96 - pc.pad);
+    return v < 0 || v >= rows() || u < 0 || u >= width() ? -1 : atGrid(p);
+}
+bool solid(int i) {
+    return i < 0 || boundary(grid.cells[max(0, i)]);
+}
+float halfChord(int a) {
+    return .5 * (a == 0 ? CHORD_A : CHORD_D);
+}
+vec3 projected(int i, int face) {
+    int off = (pc.order * 5 + face) * (3 * G) + i;
+    return vec3(atlas.data[off], atlas.data[off + G], atlas.data[off + 2 * G]);
+}
+struct Source {
+    vec3 front, back, outFront, outBack;
+    float opening;
+};
+Source source(int id, int a, Material m, int l, int r) {
+    int i = max(0, id);
+    vec3 emission = spectrum(m.emission);
+    float w = grid.world.diffuse[pc.order] * lambda();
+    vec3 glow = emission * w + spectrum(m.body) * grid.world.volume[pc.order];
+    float inv = 1. / grid.world.units.x;
+    float units = (2. * PI) * grid.world.units.y;
+    vec3 iso = inv * glow + units * projected(i, 0);
+    // Oriented emissivity is an expansion in four non-negative cosine
+    // lobes. Opposite propagation directions use opposite coefficients.
+    int major = 1 + 2 * pc.axis, minor = 4 - major;
+    float q = a == 0 ? 1. : .7071067811865475;
+    vec3 f0 = projected(i, major), f1 = projected(i, minor + int(a < 0));
+    vec3 b0 = projected(i, major + 1), b1 = projected(i, minor + int(a > 0));
+    vec3 f = f0 + abs(float(a)) * f1;
+    vec3 b = b0 + abs(float(a)) * b1;
+    // The traversed boundary is either the major face or its signed
+    // transverse neighbour. No second, dynamically indexed atlas read.
+    int stepMajor = pc.axis == 0 ? 1 : 512;
+    vec3 outF = units * (r - id == stepMajor ? f0 : f1);
+    vec3 outB = units * (id - l == stepMajor ? b0 : b1);
+    return Source(iso + (q * units) * f, iso + (q * units) * b, outF, outB, tail(m.response) * lambda());
+}
+Interval piece(int id, int l, int r, int a, float h) {
+    Material m = grid.cells[max(0, id)];
+    vec4 medium = unpack4(m.medium);
+    vec3 ext = medium.rgb;
+    vec3 tr = exp(-h * ext);
+    vec3 mu = ext + lambda();
+    vec3 gain = (1. - exp(-h * mu)) / mu;
+    Source s = source(id, a, m, l, r);
+    vec3 sf = gain * s.opening;
+    bool left = solid(l), right = solid(r);
+    float tau = max(0., medium.w);
+    vec3 face = sqrt(min(vec3(1.), tau * exp(ext)));
+    vec3 trans = tr * float(tau > 0.) * (left ? vec3(1.) : face) * (right ? vec3(1.) : face);
+    vec3 E = spectrum(m.emission) * (grid.world.boundary[pc.order] / grid.world.units.x);
+    bool wall = medium.w >= 0.;
+    vec3 f = wall ? (E + s.outFront) * float(!right) : s.front * gain;
+    vec3 b = wall ? (E + s.outBack) * float(!left) : s.back * gain;
+    if (id < 0)
+        return blockRay();
+    vec2 pulse;
+    if (directedBand())
+        pulse = tail(m.body) * integral(phasor().xy + vec2(ext.g, 0.), h);
+    else {
+        float s = ext.g + excitation().x;
+        float q = tail(m.emission) * excitation().y / grid.world.units.x;
+        pulse = wall ? q * vec2(!right, !left) : vec2(q * (1. - exp(-h * s)) / s);
+    }
+    return Interval(wall ? trans : tr, Beam(f, b, sf, sf), pulse);
+}
+#else
+layout(std430, binding = 0) readonly buffer Rays {
+    uvec4 data[];
+}
+rays;
+Interval readRay(int b, int a, int v, int n) {
+    if (b < 0 || b >= blocks(n))
+        return blockRay();
+    int i = 2 * slot(b, a, v, n);
+    uvec4 lo = rays.data[i], hi = rays.data[i + 1];
+    vec3 t = vec3(unpackHalf2x16(lo.x), unpackHalf2x16(lo.y).x);
+    t = mix(t, 1. - t, notEqual((lo.y >> 16u) & uvec3(1, 2, 4), uvec3(0)));
+    vec2 fb = unpackHalf2x16(lo.w), ss = unpackHalf2x16(hi.z);
+    Beam e = Beam(vec3(unpackHalf2x16(lo.z), fb.x), vec3(fb.y, unpackHalf2x16(hi.x)),
+                  vec3(unpackHalf2x16(hi.y), ss.x), vec3(ss.y, unpackHalf2x16(hi.w)));
+    int j = pulseBase(n) + (i >> 1);
+    return Interval(t, e, unpackHalf2x16(rays.data[j >> 2][j & 3]));
+}
+#endif
+
+#if defined(LEAF) || defined(RISE)
+layout(std430, binding = 1) buffer Next {
+    uint data[];
+}
+nextRay;
+Interval join(Interval p, Interval q, float lenP, float lenQ) {
+    float r = lambda();
+    vec3 tp = p.t * exp(-r * lenP), tq = q.t * exp(-r * lenQ);
+    Beam l = p.e, u = q.e;
+    vec2 pulse;
+    if (directedBand()) {
+        pulse = along() ? p.pulse + p.t.g * cmul(damp(phasor().xy, lenP), q.pulse)
+                        : q.pulse + q.t.g * cmul(damp(phasor().xy, lenQ), p.pulse);
+    } else {
+        vec2 t = vec2(q.t.g, p.t.g) * exp(-excitation().x * vec2(lenQ, lenP));
+        pulse = vec2(q.pulse.x, p.pulse.y) + t * vec2(p.pulse.x, q.pulse.y);
+    }
+    return Interval(p.t * q.t, Beam(u.f + tq * l.f, l.b + tp * u.b, u.sf + tq * l.sf, l.sb + tp * u.sb), pulse);
+}
+void saveRay(int id, Interval v) {
+    int i = id * 8;
+    if (pc.order == 0) {
+        bvec3 high = greaterThan(v.t, vec3(.5));
+        vec3 t = mix(v.t, 1. - v.t, high);
+        uint flags = (high.x ? 1u : 0u) | (high.y ? 2u : 0u) | (high.z ? 4u : 0u);
+        nextRay.data[i] = packHalf2x16(t.xy);
+        nextRay.data[i + 1] = packHalf2x16(vec2(t.z, 0.)) | (flags << 16u);
+    }
+    nextRay.data[pulseBase(pc.n) + id] = packHalf2x16(v.pulse);
+    Beam e = v.e;
+    nextRay.data[i + 2] = packHalf2x16(e.f.xy);
+    nextRay.data[i + 3] = packHalf2x16(vec2(e.f.z, e.b.x));
+    nextRay.data[i + 4] = packHalf2x16(e.b.yz);
+    nextRay.data[i + 5] = packHalf2x16(e.sf.xy);
+    nextRay.data[i + 6] = packHalf2x16(vec2(e.sf.z, e.sb.x));
+    nextRay.data[i + 7] = packHalf2x16(e.sb.yz);
+}
+#ifdef RISE
+Interval merge(int b, int v, int a, int left) {
+    int n = pc.n / 2;
+    int child = 2 * b - ((pc.phase & n) != 0 ? 1 : 0);
+    Interval p = readRay(child, left, v, n);
+    Interval q = readRay(child + 1, a - left, wrap(v + left), n);
+    return join(p, q, lengthOf(n, left), lengthOf(n, a - left));
+}
+#endif
+void main() {
+    int id = int(gl_GlobalInvocationID.x), b, v, a;
+    coords(id, b, v, a);
+    if (b >= blocks(pc.n))
+        return;
+#ifdef LEAF
+    int endRow = wrap(v + a);
+    int c = cell(b, v), d = cell(b, endRow);
+    float h = halfChord(a);
+    Interval ray = join(piece(c, cell(b - 1, v), d, a, h), piece(d, c, cell(b + 1, endRow), a, h), h, h);
+#else
+    int j = a >> 1;
+    Interval ray = merge(b, v, a, j);
+    if ((a & 1) != 0) {
+        Interval z = merge(b, v, a, j + 1);
+        ray.t = .5 * (ray.t + z.t);
+        ray.pulse = .5 * (ray.pulse + z.pulse);
+        Beam p = ray.e, q = z.e;
+        ray.e = Beam(.5 * (p.f + q.f), .5 * (p.b + q.b), .5 * (p.sf + q.sf), .5 * (p.sb + q.sb));
+    }
+#endif
+    saveRay(id, ray);
+}
+#else
+layout(std430, binding = 1) readonly buffer Parent {
+    uvec4 data[];
+}
+parent;
+layout(std430, binding = 3) readonly buffer Cones {
+    vec4 data[];
+}
+cones;
+vec4 cone(int n, int a) {
+    return cones.data[4 * n + a];
+}
+int director(int n, int a, bool positive) {
+    return (1 + pc.axis * 2 + (positive ? 0 : 1)) * 6144 + 4 * n + a;
+}
+struct Pair {
+    mat4 g, h;
+};
+struct Compact {
+    vec4 g, h;
+};
+#if defined(NARROW) || defined(EXPAND)
+Compact compactParent(int b, int a, int v, int n) {
+    uvec4 x = parent.data[slot(b, a, v, n)];
+    return Compact(unpack4(x.xy), unpack4(x.zw));
+}
+#endif
+#ifndef NARROW
+Pair readPair(int b, int a, int v, int n) {
+#ifdef EXPAND
+    Compact p = compactParent(b, a, v, n);
+    vec4 k = cone(n, a);
+    vec4 normalized = k / max(k.x, 1.e-12);
+    return Pair(outerProduct(normalized, p.g), outerProduct(normalized, p.h));
+#else
+    Pair p = Pair(mat4(0.), mat4(0.));
+    int off = 4 * slot(b, a, v, n);
+    for (int k = 0; k < 4; ++k) {
+        uvec4 q = parent.data[off + k];
+        p.g[k] = unpack4(q.xy);
+        p.h[k] = unpack4(q.zw);
+    }
+    return p;
+#endif
+}
+mat4 attenuate(mat4 a, vec3 t) {
+    return mat4(a[0] * t.r, a[1] * t.g, a[2] * t.b, a[3] * t.r);
+}
+mat4 crossFlux(vec4 w, int i, vec3 iso, vec3 sky) {
+    int m = pc.order;
+    vec4 projected = vec4(sky, sky.r) / grid.world.units.x;
+    vec4 diffuse = projected * grid.world.diffuse[m];
+    vec4 collimated = diffuse;
+    return outerProduct(w, vec4(iso, 0.) + diffuse * grid.world.dome) +
+           outerProduct(cones.data[i], diffuse * grid.world.gradient) +
+           outerProduct(cones.data[i + 4 * 6144], collimated * grid.world.lobe);
+}
+#endif
+#ifdef TERMINAL
+// Complete the hierarchy by scanning parallel rays across ALL root slabs.
+// This limits angular refinement, not propagation distance. The prefix and
+// suffix include both neighbours even at a coarse world-aligned boundary.
+// Each invocation owns one (slope, unwrapped intercept) throughout.
+layout(std430, binding = 2) buffer Gradients {
+    uvec4 data[];
+}
+grad;
+void main() {
+    int id = int(gl_GlobalInvocationID.x), n = pc.n;
+    int line = id % (rows() + 1), a = id / (rows() + 1) - n;
+    if (a > n)
+        return;
+    float weight = cone(n, a).x;
+    float chord = lengthOf(n, a), attenuation = exp(-lambda() * chord);
+    vec2 factor = directedBand() ? damp(phasor().xy, chord) : vec2(exp(-excitation().x * chord), 0.);
+    int count = blocks(n);
+    for (int s = 0; s < 2; s++) {
+        bool positive = (s == 0) == along();
+        int dir = director(n, a, positive);
+        float peak = cones.data[dir + 4 * 6144].x;
+        vec3 sky = grid.world.diffuse[pc.order] / grid.world.units.x *
+                   (weight * grid.world.dome.rgb + cones.data[dir].x * grid.world.gradient.rgb +
+                    peak * grid.world.lobe.rgb);
+        vec3 acc = vec3(0.);
+        vec2 pulse = vec2(0.);
+        int v = positive ? wrap(line + (count - 1) * a) : line;
+        for (int step = 0; step < count; step++) {
+            int b = positive ? count - 1 - step : step;
+            int idx = slot(b, a, v, n);
+            if (s == 0) {
+                vec4 g = vec4(positive ? acc : vec3(0.), pulse.x);
+                vec4 h = vec4(positive ? vec3(0.) : acc, directedBand() ? pulse.y : pulse.x);
+                grad.data[idx] = uvec4(pack4(g), pack4(h));
+            } else {
+                // The first sweep stores the phasor in both unused alpha
+                // components. Preserve it when filling the opposite RGB.
+                uint old = positive ? grad.data[idx].y : grad.data[idx].w;
+                float band = directedBand() ? unpackHalf2x16(old).y : pulse.x;
+                uvec2 packed = pack4(vec4(acc, band));
+                if (positive)
+                    grad.data[idx].xy = packed;
+                else
+                    grad.data[idx].zw = packed;
+            }
+            Interval q = readRay(b, a, v, n);
+            vec3 iso = positive ? q.e.b : q.e.f;
+            vec3 aperture = positive ? q.e.sb : q.e.sf;
+            acc = weight * iso + sky * aperture + attenuation * q.t * acc;
+            if (directedBand())
+                pulse = peak * q.pulse + q.t.g * cmul(factor, pulse);
+            else
+                pulse.x = weight * (positive ? q.pulse.y : q.pulse.x) + q.t.g * factor.x * pulse.x;
+            v = wrap(v + (positive ? -a : a));
+        }
+    }
+}
+#elif defined(FALL)
+layout(std430, binding = 2) writeonly buffer Gradients {
+    uvec4 data[];
+}
+grad;
+void main() {
+    int id = int(gl_GlobalInvocationID.x), b, v, a;
+    coords(id, b, v, a);
+    int n = pc.n;
+    if (b >= blocks(n))
+        return;
+#ifdef NARROW
+    Compact d = Compact(vec4(0.), vec4(0.));
+#else
+    Pair d = Pair(mat4(0.), mat4(0.));
+#endif
+    int child = b + ((pc.phase & n) != 0 ? 1 : 0);
+    bool positive = (child & 1) == 0;
+    for (int bend = -1; bend <= 1; ++bend) {
+        int j = a + bend;
+        if (abs(j) > n)
+            continue;
+        int rise = a + j;
+        float w = bend == 0 ? 1. : .5;
+        vec4 k = cone(2 * n, rise);
+        int dir = director(2 * n, rise, positive);
+        int start = positive ? v : wrap(v - j);
+        Interval q = readRay(b + (positive ? 1 : -1), j, positive ? wrap(v + a) : start, n);
+        float chord = lengthOf(n, j);
+        vec3 T = q.t * exp(-lambda() * chord);
+        vec2 turn = q.t.g * (directedBand() ? damp(phasor().xy, chord) : vec2(exp(-excitation().x * chord)));
+        bool hit = positive == along();
+        vec3 iso = positive ? q.e.b : q.e.f;
+        vec3 sky = positive ? q.e.sb : q.e.sf;
+#ifdef NARROW
+        Compact m = compactParent(child / 2, rise, start, 2 * n);
+        vec4 skyFactor =
+            grid.world.diffuse[pc.order] * (k.x * grid.world.dome + cones.data[dir].x * grid.world.gradient) +
+            grid.world.diffuse[pc.order] * cones.data[dir + 4 * 6144].x * grid.world.lobe;
+        vec4 crossTerm = k.x * vec4(iso, 0.) + skyFactor * vec4(sky, sky.r) / grid.world.units.x;
+        d.g.rgb += w * (positive ? crossTerm.rgb + m.g.rgb * T : m.g.rgb);
+        d.h.rgb += w * (positive ? m.h.rgb : crossTerm.rgb + m.h.rgb * T);
+        vec2 prev = vec2(m.g.a, m.h.a);
+        vec2 directed;
+        if (directedBand())
+            directed = hit ? cones.data[dir + 4 * 6144].x * q.pulse + cmul(turn, prev) : prev;
+        else
+            directed = positive ? vec2(k.x * q.pulse.y + turn.x * prev.x, prev.y)
+                                : vec2(prev.x, k.x * q.pulse.x + turn.x * prev.y);
+        d.g.a += w * directed.x;
+        d.h.a += w * directed.y;
+#else
+        Pair m = readPair(child / 2, rise, start, 2 * n);
+        mat4 crossTerm = crossFlux(k, dir, iso, sky);
+        for (int b = 0; b < 3; b++) {
+            d.g[b] += w * (positive ? crossTerm[b] + m.g[b] * T[b] : m.g[b]);
+            d.h[b] += w * (positive ? m.h[b] : crossTerm[b] + m.h[b] * T[b]);
+        }
+        if (directedBand()) {
+            vec4 beam = cones.data[dir + 4 * 6144];
+            d.g[3] += w * (hit ? beam * q.pulse.x + turn.x * m.g[3] - turn.y * m.h[3] : m.g[3]);
+            d.h[3] += w * (hit ? beam * q.pulse.y + turn.y * m.g[3] + turn.x * m.h[3] : m.h[3]);
+        } else {
+            d.g[3] += w * (positive ? k * q.pulse.y + turn.x * m.g[3] : m.g[3]);
+            d.h[3] += w * (positive ? m.h[3] : k * q.pulse.x + turn.x * m.h[3]);
+        }
+#endif
+    }
+#ifdef NARROW
+    grad.data[id] = uvec4(pack4(d.g), pack4(d.h));
+#else
+    for (int k = 0; k < 4; k++)
+        grad.data[4 * id + k] = uvec4(pack4(d.g[k]), pack4(d.h[k]));
+#endif
+}
+#else
+layout(std430, binding = 2) buffer Incident {
+    vec4 data[];
+}
+field;
+void add(int i, int plane, int n, vec4 value) {
+    int index = 2 * P + plane * n + i;
+    if (pc.axis != 0 || pc.order != 0)
+        value += field.data[index];
+    // Signed coefficients describe nonnegative material profiles. Round
+    // only the complete radiance, not each term of the spectral sum.
+    if (pc.axis == 1 && pc.order == 3)
+        value = max(value, vec4(0.)) * grid.world.units.x;
+    field.data[index] = value;
+}
+mat4 detect(Pair through, Pair back, Interval slab, int dir, float h, float sigma, float aperture) {
+    vec4 p = phasor();
+    vec2 k = p.xy + vec2(sigma, 0.);
+    vec2 turn = slab.t.g * damp(p.xy, h);
+    vec2 integralH = integral(k, h);
+    vec2 own = cmul(vec2(h, 0.) - integralH, cinv(k)) * aperture;
+    vec2 response = .5 * cmul(integralH, p.zw);
+    float self = cmul(own, p.zw).x;
+    vec4 beam = cones.data[dir + 4 * 6144];
+    vec4 re = through.g[3] * turn.x - through.h[3] * turn.y + back.g[3] + slab.pulse.x * beam;
+    vec4 im = through.g[3] * turn.y + through.h[3] * turn.x + back.h[3] + slab.pulse.y * beam;
+    return outerProduct(re * response.x - im * response.y + self * beam, grid.world.key / grid.world.units.x);
+}
+// The adjoint describes a cell average. A centre sample sees the entire
+// major face before either minor face. Use that exact local boundary value
+// for its opaque fraction, including *its own* outgoing radiance. This
+// stencil is evaluated everywhere; it never selects or retraces corners.
+vec4 contact(int index, int facing) {
+    Material m = grid.cells[max(index, 0)];
+    vec3 light = spectrum(m.emission) * (grid.world.boundary[pc.order] / grid.world.units.x);
+    if (index < 0)
+        return vec4(0., 0., 0., 1.);
+    vec3 oriented = (2. * PI * grid.world.units.y) * projected(max(0, index), facing);
+    return vec4(light + oriented, boundary(m) ? 1. - tail(m.medium) : 0.);
+}
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    int W = 320 + 2 * pc.guard, N = W * (180 + 2 * pc.guard);
+    if (i >= N)
+        return;
+    ivec2 p = ivec2(i % W, i / W) + (pc.pad - pc.guard);
+    int u = pc.axis == 0 ? p.x : p.y, v = pc.axis == 0 ? p.y : p.x;
+    int c = cell(u, v);
+    Material material = grid.cells[c];
+    mat4 pos = mat4(0.), neg = mat4(0.);
+    vec3 ext = spectrum(material.medium);
+    int toward = 1 + 2 * pc.axis;
+    vec4 farSide = contact(cell(u + 1, v), toward + 1), nearSide = contact(cell(u - 1, v), toward);
+    for (int a = -1; a <= 1; ++a) {
+        float h = halfChord(a);
+        vec4 plus = farSide, minus = nearSide;
+        if (a == 0) {
+            plus.a = 0.;
+            minus.a = 0.;
+        }
+        int x = wrap(v + a), y = wrap(v - a);
+        Interval next = piece(cell(u, x), c, cell(u + 1, x), a, h);
+        Interval prev = piece(cell(u, y), cell(u - 1, y), c, a, h);
+        vec4 k = cone(1, a);
+        int kp = director(1, a, true), km = director(1, a, false);
+        Source self = source(c, a, material, c, c);
+        mat4 selfPos = crossFlux(k, kp, self.back, vec3(self.opening));
+        mat4 selfNeg = crossFlux(k, km, self.front, vec3(self.opening));
+        float rate = lambda(), tr = exp(-rate * h);
+        vec3 mu = ext + rate, s = mu * h;
+        Pair right = readPair(u, a, v, 1), left = readPair(u, a, y, 1);
+        vec3 remainder = mix(s * (.5 - s / 6. + s * s / 24.), 1. - (1. - exp(-s)) / max(s, vec3(1.e-9)),
+                             greaterThan(s, vec3(.03)));
+        vec3 response = .5 * h * (1. - remainder);
+        vec3 own = h * remainder / mu;
+        if (directedBand()) {
+            if (along())
+                pos += (1. - plus.a) * detect(right, left, next, kp, h, ext.g, tail(material.body));
+            else
+                neg += (1. - minus.a) * detect(left, right, prev, km, h, ext.g, tail(material.body));
+        } else {
+            vec2 e = excitation();
+            float t = exp(-h * e.x), mu = ext.g + e.x;
+            float part = (1. - exp(-h * mu)) / mu;
+            float own = tail(material.emission) * (e.y / grid.world.units.x) * (h - part) / mu;
+            pos[3] += k * own + .5 * part * (next.pulse.y * k + right.g[3] * (next.t.g * t) + left.g[3]);
+            neg[3] += k * own + .5 * part * (prev.pulse.x * k + left.h[3] * (prev.t.g * t) + right.h[3]);
+        }
+        right.g[3] = vec4(0.);
+        right.h[3] = vec4(0.);
+        left.g[3] = vec4(0.);
+        left.h[3] = vec4(0.);
+        vec3 direct = h * exp(-s);
+        vec3 local = h * (1. - exp(-s)) / mu;
+        pos += attenuate(crossFlux(k, kp, next.e.b, next.e.sb) + attenuate(right.g, next.t * tr) + left.g,
+                         response * (1. - plus.a)) +
+               attenuate(selfPos, mix(own, local, plus.a)) +
+               outerProduct(k, vec4(plus.rgb * direct * plus.a, 0.));
+        neg += attenuate(crossFlux(k, km, prev.e.f, prev.e.sf) + attenuate(left.h, prev.t * tr) + right.h,
+                         response * (1. - minus.a)) +
+               attenuate(selfNeg, mix(own, local, minus.a)) +
+               outerProduct(k, vec4(minus.rgb * direct * minus.a, 0.));
+    }
+    float activeCell = boundary(material) ? 0. : 1.;
+    int ma = pc.axis == 0 ? 1 : 3, mb = 4 - ma;
+    vec4 J = activeCell * vec4(1., 0., 0., 0.) * (pos + neg) / (2. * PI);
+    add(i, 0, N, J);
+    float theta = 1. + (pc.order == 3 ? grid.world.units.w : 0.);
+    vec4 offset = vec4(J.rgb * (1. - theta), 0.);
+    vec4 gain = activeCell * vec4(theta, theta, theta, 1.);
+    add(i, ma, N, offset + .5 * gain * (vec4(0., 1., 0., 0.) * pos));
+    add(i, ma + 1, N, offset + .5 * gain * (vec4(0., 1., 0., 0.) * neg));
+    add(i, mb, N, offset + .5 * gain * (vec4(0., 0., 1., 0.) * pos + vec4(0., 0., 0., 1.) * neg));
+    add(i, mb + 1, N, offset + .5 * gain * (vec4(0., 0., 0., 1.) * pos + vec4(0., 0., 1., 0.) * neg));
+}
+#endif
+#endif

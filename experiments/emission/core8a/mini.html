@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>__CSS__</style></head>
+<body>
+<header>
+ <select id="scene" aria-label="8A 实录机位"></select>
+ <nav><button id="split" aria-pressed="false">分屏</button><button id="play" aria-pressed="false">实录 7.3 s</button></nav>
+</header>
+<div id="still">
+ <div id="stage">
+   <img id="render" alt="当前光照结果">
+   <img id="base" alt="仅自亮参考" hidden>
+   <div id="labels" hidden><span>仅自亮</span><span id="current"></span></div>
+   <div id="handle" hidden><b>‹ ›</b></div>
+ </div>
+ <nav id="modes"></nav>
+ <div class="readout"><span id="info"></span><small id="state"></small></div>
+</div>
+<div id="reel" hidden>
+ <video id="clip" controls playsinline preload="none" aria-label="8A 双画面对照实录"></video>
+ <div class="readout"><span>左：自亮与原有灯光　右：加入背景和弹块投光</span><small>60 fps · 静音</small></div>
+</div>
+<section id="measure">
+ <div class="line"><span>热态 b-04 · 关闭泛光实测</span><small>红通道平均增量（8 bit）</small></div>
+ <div class="bar"><span>背景 → 顶部岩壁</span><i><b></b></i><output></output></div>
+ <div class="bar"><span>背景 → 左侧背光区</span><i><b></b></i><output></output></div>
+ <div class="bar"><span>弹块 → 近邻岩壁</span><i><b></b></i><output></output></div>
+</section>
+<script type="application/json" id="index">__INDEX__</script>
+<script>__JS__</script>
+</body></html>

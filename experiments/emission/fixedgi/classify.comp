@@ -1,0 +1,59 @@
+#version 450
+// The boundary scan needs only three optical facts. Avoid fetching the
+// complete material once per direction, period event and virtual row.
+layout(local_size_x = 128) in;
+#include "optics.glsl"
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(std430, binding = 2) readonly buffer View {
+    uint data[];
+}
+view;
+layout(std430, binding = 1) writeonly buffer Tags {
+    uint data[];
+}
+tags;
+// Decode older art/coverage conventions into one local receiver response.
+// Neither the illumination solve nor the receiver needs a chapter flag.
+layout(std430, binding = 3) writeonly buffer Detector {
+    vec4 data[];
+}
+detector;
+layout(push_constant) uniform Format {
+    int format;
+}
+pc;
+void response(int i) {
+    vec4 art = unpackUnorm4x8(view.data[3 * P + i]);
+    uint ctrl = view.data[2 * P + i];
+    vec4 mat = unpackUnorm4x8(view.data[P + i]);
+    vec3 A = mix(art.rgb / 12.92, pow((art.rgb + .055) / 1.055, vec3(2.4)), greaterThan(art.rgb, vec3(.04045)));
+    float neutral = .26;
+    if (pc.format == 1) {
+        bool translucent = (ctrl & 16384u) != 0u;
+        neutral = translucent ? .77 : .21;
+        A *= art.a * (translucent ? 1.16 : 1.);
+    }
+    if (pc.format == 2) {
+        A = vec3(1.);
+        neutral = 0.;
+    }
+    vec2 normal = (mat.xy * 255. - 128.) / 127. * mix(.82, .38, mat.a);
+    detector.data[i] = vec4(A, neutral);
+    detector.data[P + i] = vec4(normal, max(1., float(ctrl >> 24u) * .05), 0.);
+}
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i < P)
+        response(i);
+    if (i >= G)
+        return;
+    Material m = grid.cells[i];
+    bool glowing = any(greaterThan(spectrum(m.emission), vec3(0.)));
+    ivec2 p = clamp(ivec2(i % 512, i / 512) - 96, ivec2(0), ivec2(319, 179));
+    uint host = view.data[2 * P + p.y * 320 + p.x] & 255u;
+    tags.data[i] = host | (uint(boundary(m)) << 8u) | (uint(glowing) << 9u);
+}

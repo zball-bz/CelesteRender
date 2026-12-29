@@ -1,0 +1,228 @@
+#version 450
+#if defined(CORE8A) || defined(FLATLIGHT)
+#extension GL_GOOGLE_include_directive : require
+#endif
+// Compute a linear RGB basis per source family. All lengths are native world pixels.
+layout(local_size_x=16,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer Screen { uint data[]; } scene;
+struct Source { vec4 disc; vec4 power; vec4 face; };
+layout(std430,set=0,binding=1) readonly buffer Taps { Source entries[]; } taps;
+layout(std430,set=0,binding=2) buffer Layers { vec4 data[]; } field;
+layout(push_constant) uniform Settings { uint count; uint passIndex; uint angles; uint limit; } pc;
+const int W=320,H=180,P=W*H;
+const int DIRECT=0,FLAT=1,BOUNCE=2,FACES=3;
+const ivec2 faceNormal[4]=ivec2[4](ivec2(1,0),ivec2(-1,0),ivec2(0,1),ivec2(0,-1));
+const float PI=3.141592653589793;
+
+int pos(ivec2 p) {return p.y*W+p.x;}
+bool inside(ivec2 p) {return p.x>=0 && p.x<W && p.y>=0 && p.y<H;}
+uvec4 readPixel(ivec2 p,int layer) {
+    uint word=scene.data[layer*P+pos(p)];
+    return (uvec4(word)>>uvec4(0,8,16,24))&255u;
+}
+vec3 colour(ivec2 p) {
+    vec3 v=vec3(readPixel(p,0).rgb)/255.;
+    return mix(v/12.92,pow((v+.055)/1.055,vec3(2.4)),greaterThan(v,vec3(.04045)));
+}
+bool solid(uvec4 cell) {return (cell.g&1u)!=0u;}
+bool matched(uvec4 cell) {return (cell.g&48u)!=0u;}
+#ifdef CORE8A
+// Actor control bits 6..7: legacy rays, pass-through, close aperture, +contact.
+uint actorMode(uvec4 cell) {return (cell.g&2u)!=0u ? cell.g>>6u : 0u;}
+#endif
+float opticalLoss(uvec4 cell,bool attached) {
+#ifdef CORE8A
+    // The Core ablation keeps the actor mask for display but not for transmission.
+    if (actorMode(cell)==1u) return 0.;
+#endif
+    if ((cell.g&2u)!=0u) return attached ? 0. : .60;
+    if ((cell.g&4u)!=0u) return .015;
+    return (cell.g&8u)!=0u ? .14 : 0.;
+}
+// Skin brightness only affects this receiver, never the next object's visibility.
+float skinResponse(float skin,float depth) {
+    float z=1.67834699*skin/max(.05,depth);
+    return (1.+z)*exp(-z);
+}
+struct Ray {
+    ivec2 at,extent,sgn,face;
+    float distance,travelled;
+};
+Ray ray(ivec2 from,vec2 d) {
+    ivec2 delta=ivec2(floor(d*128.+.5));
+    return Ray(from,abs(delta),sign(delta),ivec2(1),length(vec2(delta))/128.,0.);
+}
+// A corner crosses both coordinates in one step. Never count a point contact.
+float advance(inout Ray r) {
+    int ix=r.face.x*r.extent.y,iy=r.face.y*r.extent.x;
+    float t=ix<=iy ? float(r.face.x*64)/float(r.extent.x) : float(r.face.y*64)/float(r.extent.y);
+    float next=min(t,1.)*r.distance,span=next-r.travelled;
+    if(ix<=iy) {r.face.x+=2;r.at.x+=r.sgn.x;}
+    if(iy<=ix) {r.face.y+=2;r.at.y+=r.sgn.y;}
+    r.travelled=next;
+    return span;
+}
+float visibility(ivec2 p,vec2 d,uvec4 receiver,bool attached) {
+    Ray r=ray(p,d);
+    if(r.distance==0.)return 1.;
+    bool self=solid(receiver);
+    float skin=0.,loss=0.,span=1.,product=1.;
+    for(int i=0;i<W+H+1;++i) {
+        if(!inside(r.at))break;
+        uvec4 cell=readPixel(r.at,2);
+        float stepLen=advance(r);
+        if(stepLen>.00001) {
+            if(self && solid(cell)) skin+=stepLen;
+            else {
+                self=false;
+                if(solid(cell))span=min(span,float(cell.b)/255.);
+                else {product*=span;span=1.;}
+                loss+=stepLen*opticalLoss(cell,attached);
+            }
+        }
+        if(product*span<.00005 || loss>10.)return 0.;
+        if(r.travelled>=r.distance)break;
+    }
+    return product*span*exp(-loss)*skinResponse(skin,.05*float(receiver.a));
+}
+
+// Only the diffuse component may enter the next bounce.
+float highlight(vec3 n,vec3 l,float rough,bool metal) {
+    vec3 h=normalize(l+vec3(0,0,1));
+    float nl=max(dot(n,l),0.),nv=max(n.z,.03),nh=max(dot(n,h),0.);
+    float a=rough*rough;a*=a;
+    float b=nh*nh*(a-1.)+1.;
+    float dn=a/max(PI*b*b,.00001);
+    float k=(1.+rough)*(1.+rough)*.125;
+    float g=nv/(nv*(1.-k)+k)*nl/(nl*(1.-k)+k);
+    float f=(metal?.12:.039)+.95*pow(max(0.,1.-h.z),5.);
+    return min(.24,dn*g*f/(4.*nv));
+}
+#ifdef FLATLIGHT
+#include "flatlight/transport.glsl"
+#elif defined(CORE8A)
+#include "core8a/strata.glsl"
+#else
+void direct(ivec2 p,uvec4 surface) {
+    vec3 diffuse=vec3(0),specular=vec3(0),flatLight=vec3(0);
+    vec3 reflected[4];
+    for(int side=0;side<4;side++)reflected[side]=vec3(0.);
+    if(matched(surface)) {
+        vec3 A=colour(p);
+        // Only a face opening into free space can reflect. Do not use a single
+        // isotropic value for a wall texel: a one-pixel wall has TWO sides.
+        int openSides=0;
+        if(solid(surface)) {
+            for(int side=0;side<4;side++){
+                ivec2 outside=p+faceNormal[side];
+                if(inside(outside) && !solid(readPixel(outside,2)))openSides|=(1<<side);
+            }
+        }
+        uvec4 map=readPixel(p,1);
+        vec2 xy=(vec2(map.xy)-128.)/127.;
+        vec3 n=normalize(vec3(xy,sqrt(max(.001,1.-dot(xy,xy)))));
+        float rough=max(.12,float(map.a)/255.);
+        for(uint i=0u;i<pc.count;++i) {
+            Source s=taps.entries[i];
+            vec2 d=s.disc.xy-vec2(p);
+            float d2=dot(d,d),reach2=s.disc.z*s.disc.z;
+            if(d2>=reach2)continue;
+            float angular=1.;
+            if(dot(s.face.xy,s.face.xy)>0.) {
+                angular=-dot(d,s.face.xy)*inversesqrt(max(1.,d2));
+                if(angular<=0.)continue;
+            }
+            float window=1.-d2/reach2;
+            // A softened 2D spreading law, rather than 3D inverse-square falloff.
+            vec3 incident=s.power.rgb*(angular*window*window*inversesqrt(d2+s.disc.w*s.disc.w));
+            if(openSides!=0) {
+                for(int side=0;side<4;side++) {
+                    if((openSides & (1<<side))==0)continue;
+                    ivec2 n2=faceNormal[side];
+                    float cosIn=dot(d,vec2(n2))*inversesqrt(max(1.,d2));
+                    if(cosIn<=0.)continue;
+                    // Measure incident light at the free-space side, without
+                    // relief, screen glow or the artistic skin attenuation.
+                    ivec2 air=p+n2;
+                    float v=visibility(air,d-vec2(n2),readPixel(air,2),s.power.w>.5);
+                    reflected[side]+=A*incident*(v*cosIn*(1.-float(surface.b)/255.));
+                }
+            }
+            float vis=visibility(p,d,surface,s.power.w>.5);
+            if(vis<=0.)continue;
+            vec3 flux=incident*vis;
+            float z=max(2.,6.+s.disc.w*2.6-3.8*float(map.b)/255.);
+            vec3 l=normalize(vec3(d,z));
+            float nl=max(0.,dot(n,l));
+            diffuse+=flux*(.19+.81*nl);
+            flatLight+=flux*(.19+.81*l.z);
+            specular+=flux*highlight(n,l,rough,surface.r==3u);
+        }
+        float scale=(surface.g&16u)!=0u ? 1. : .72;
+        diffuse*=A*scale;
+        flatLight*=A*scale;
+        specular*=scale*clamp(2.7*sqrt(max(A.r,max(A.g,A.b))),.025,1.);
+    }
+    int at=pos(p);
+    field.data[P*DIRECT+at]=vec4(diffuse+specular,0);
+    field.data[P*FLAT+at]=vec4(flatLight,0);
+    for(int side=0;side<4;side++)field.data[P*(FACES+side)+at]=vec4(reflected[side],0);
+}
+
+// Select the actual face struck by the gathering ray. A corner uses both
+// outward faces; their combined weight stays one.
+vec3 outgoing(ivec2 p,ivec2 normal){
+    vec3 energy=vec3(0.);
+    if(normal.x!=0)energy+=field.data[P*(FACES+(normal.x>0?0:1))+pos(p)].rgb;
+    if(normal.y!=0)energy+=field.data[P*(FACES+(normal.y>0?2:3))+pos(p)].rgb;
+    return normal.x!=0 && normal.y!=0 ? .5*energy : energy;
+}
+
+// Gather at first other surface, never the framebuffer, bloom, old GI or current bounce.
+vec3 gather(ivec2 p,vec2 dir,uvec4 receiver) {
+    Ray r=ray(p,dir*float(pc.limit));
+    bool self=solid(receiver);
+    ivec2 previous=p;
+    float skin=0.,loss=0.;
+    for(int i=0;i<132;++i) {
+        if(!inside(r.at))break;
+        ivec2 cellPos=r.at;
+        uvec4 cell=readPixel(cellPos,2);
+        float start=r.travelled,ds=advance(r);
+        if(ds>.00001) {
+            if(self && solid(cell))skin+=ds;
+            else {
+                self=false;
+                if(solid(cell)){
+                    if(!matched(cell))return vec3(0);
+                    float f=max(0.,1.-start/float(pc.limit));
+                    float w=f*f*exp(-loss)*skinResponse(skin,.05*float(receiver.a));
+                    return w*outgoing(cellPos,previous-cellPos);
+                }
+                loss+=ds*opticalLoss(cell,false);
+            }
+        }
+        previous=cellPos;
+        if(r.travelled>=r.distance || loss>10.)break;
+    }
+    return vec3(0);
+}
+void indirect(ivec2 p,uvec4 surface) {
+    vec3 sum=vec3(0.);
+    if(matched(surface)) {
+        for(uint i=0u;i<pc.angles;++i) {
+            float a=(float(i)+.5)*(2.*PI/float(pc.angles));
+            sum+=gather(p,vec2(cos(a),sin(a)),surface);
+        }
+        sum*=colour(p)*(.65/float(pc.angles));
+    }
+    field.data[P*BOUNCE+pos(p)]=vec4(sum,0.);
+}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(!inside(p))return;
+    uvec4 tag=readPixel(p,2);
+    if(pc.passIndex==0u)direct(p,tag);
+    else indirect(p,tag);
+}
+#endif

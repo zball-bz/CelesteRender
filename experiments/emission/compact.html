@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>__STYLE__</style></head>
+<body>
+<header>
+ <select id="scene" aria-label="实录场景"></select>
+ <div class="group"><button id="split" aria-pressed="false">分屏</button><button id="reset">还原</button></div>
+</header>
+<div id="stage">
+ <canvas id="screen" width="320" height="180"></canvas>
+ <div id="compare" hidden><b>仅环境光</b><b id="after">合成</b></div>
+ <div id="bar" hidden></div>
+</div>
+<nav id="views"></nav>
+<div id="knobs"></div>
+<div id="groups"></div>
+<footer id="message"></footer>
+<script id="index" type="application/json">__CATALOG__</script>
+__FIELDS__
+<script>__RESOLVE__
+__UI__</script>
+</body></html>

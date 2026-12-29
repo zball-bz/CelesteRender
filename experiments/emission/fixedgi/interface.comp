@@ -1,0 +1,102 @@
+#version 450
+// Camera-side refractive response. One segmented prefix scan follows the
+// nominal refracted slope for each column and sign. A fixed footprint then
+// gathers perturbed and flat-interface fluxes for the caustic difference.
+// No per-interface walks, atomics, out-of-bounds light or feedback to GI.
+layout(local_size_x = 512) in;
+#include "optics.glsl"
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(std430, binding = 1) readonly buffer Interface {
+    vec4 refraction; // index ratio, incident slope, base extinction, angular loss
+    uint medium[G];  // connected optical region, 0 is exterior
+    uint edge[];     // sign x region x column: first interior y+1, dh/dx
+}
+coat;
+layout(std430, binding = 2) buffer Fields {
+    vec4 data[];
+}
+field;
+layout(push_constant) uniform Props {
+    int signY, guard, yOrigin, phase;
+}
+pc;
+shared vec2 spans[2][512];
+float refractSlope(float dh, float signY) {
+    vec2 v = normalize(vec2(-signY * coat.refraction.y, 1.));
+    vec2 n = normalize(vec2(-signY * dh, 1.));
+    float c = dot(v, n), eta = coat.refraction.x;
+    float m = sqrt(max(0., 1. - eta * eta * (1. - c * c))) - eta * c;
+    vec2 t = eta * v + m * n;
+    return clamp(t.x / max(.15, t.y), -.85, .85);
+}
+int along(int col, int y, float lean, int width) {
+    float offset = pc.phase < 0 ? 0. : (float(pc.phase) + .5) * .25 - .5;
+    // A signed remainder of a negative coordinate is not portable in GLSL.
+    // Wrap the magnitude instead. Every row must be a permutation: otherwise
+    // two workgroups can write the same texel and leave another one stale.
+    float worldY = float(y - pc.guard) + float(pc.yOrigin);
+    int shift = int(roundEven(lean * worldY * float(pc.signY) + offset));
+    int x = col + sign(shift) * (abs(shift) % width);
+    return x < 0 ? x + width : (x >= width ? x - width : x);
+}
+void main() {
+    int w = 320 + pc.guard * 2, h = 180 + pc.guard * 2, N = w * h;
+    int col = int(gl_WorkGroupID.x), s = pc.signY;
+    int t = int(gl_LocalInvocationIndex), y = s > 0 ? t : h - 1 - t;
+    float flatSlope = refractSlope(0., float(s));
+    int x = along(col, y, flatSlope, w), other = along(col, y - s, flatSlope, w);
+    ivec2 pixel = ivec2(x, y);
+    ivec2 at = pixel + (96 - pc.guard);
+    int loc = atGrid(clamp(at, ivec2(0), ivec2(511, 371)));
+    int prev = atGrid(clamp(ivec2(other, y - s) + 96 - pc.guard, ivec2(0), ivec2(511, 371)));
+    uint tag = coat.medium[loc] & 255u;
+    bool reset = t == 0 || abs(x - other) > 1 || tag != (coat.medium[prev] & 255u);
+    float sigma = spectrum(grid.cells[loc].medium).g;
+    vec2 z = vec2(reset ? float(t) : 0., max(0., sigma - coat.refraction.z));
+    int current = 0;
+    spans[0][t] = z;
+    barrier();
+    // No support beyond 40 px; 64 cells suffice even at a discontinuity.
+    for (int k = 1; k < 64; k *= 2) {
+        vec2 prefix = spans[current][max(0, t - k)];
+        if (t >= k && z.x <= float(t - k))
+            z += prefix;
+        current = 1 - current;
+        spans[current][t] = z;
+        barrier();
+    }
+    if (t >= h)
+        return;
+    int age = min(64, t - int(z.x));
+    int foot = x - int(roundEven(flatSlope * float(age)));
+    int table = ((s < 0 ? 256 : 0) + int(tag)) * 512;
+    int first = (s > 0 ? 4 : 3);
+    vec2 flux = vec2(0.);
+    for (int k = -6; k <= 6; k++) {
+        int probe = foot + k;
+        int u = clamp(probe, 0, w - 1);
+        vec2 shape = unpackHalf2x16(coat.edge[table + u + 96 - pc.guard]);
+        int y0 = int(shape.x) - 1 - 96 + pc.guard, air = y0 - s;
+        int d = s * (y - y0);
+        bool valid = probe == u && tag > 0u && shape.x > 0. && air >= 0 && air < h && y0 >= 0 && y0 < h &&
+                     d >= 0 && d < 40 && abs(d - age) <= 3;
+        int ptr = clamp(air, 0, h - 1) * w + u;
+        vec3 f = field.data[2 * P + first * N + ptr].rgb + field.data[2 * P + (first + 5) * N + ptr].rgb;
+        float incident = dot(f, vec3(.21, .72, .07));
+        float r = float(clamp(d, 0, 40));
+        float weight = float(valid) * (1. - smoothstep(25., 39., r)) * incident / (.85 + incident);
+        vec2 tilt = vec2(refractSlope(shape.y, float(s)), flatSlope);
+        vec2 edge = max(vec2(0.), 1. - abs(float(x - u) - r * tilt));
+        flux += weight * edge * exp(-z.y - coat.refraction.w * r * sqrt(1. + tilt * tilt));
+    }
+    int p = 2 * P + y * w + x;
+    if (pc.phase >= 0)
+        flux *= .25;
+    if (s < 0 || pc.phase > 0)
+        flux += field.data[p + 10 * N].xy;
+    field.data[p + 10 * N] = vec4(flux, 0., 0.);
+}

@@ -1,0 +1,125 @@
+#version 450
+// The only translation from the original capture optics to physical data.
+// Converted material buffers can instead be supplied directly by a renderer.
+layout(local_size_x = 128) in;
+#include "optics.glsl"
+layout(std430, binding = 0) readonly buffer Legacy {
+    uint data[];
+}
+scene;
+layout(std430, binding = 1) readonly buffer Coeff {
+    vec4 units;
+}
+scale;
+layout(std430, binding = 2) readonly buffer Projected {
+    int data[];
+}
+atlas;
+layout(std430, binding = 3) buffer Scratch {
+    vec4 data[];
+}
+sums;
+layout(std430, binding = 4) buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(push_constant) uniform Import {
+    int style, stage, reserved, padding;
+}
+pc;
+const int PARAM = 4 * P + 2 * G;
+const float PI = 3.14159265359;
+vec4 param(int k) {
+    int i = PARAM + 4 * k;
+    return uintBitsToFloat(uvec4(scene.data[i], scene.data[i + 1], scene.data[i + 2], scene.data[i + 3]));
+}
+bool coat(int i) {
+    return (scene.data[4 * P + i] & 768u) == 512u;
+}
+vec4 loadPower(int i) {
+    int j = 60 * G + i * 3;
+    return vec4(vec3(atlas.data[j], atlas.data[j + 1], atlas.data[j + 2]), float(coat(i)));
+}
+const int R = 13;
+void integrateX(int i) {
+    vec4 q = vec4(0.);
+    for (int x = -R; x <= R; x++) {
+        int j = i + x;
+        if ((i & 511) + x >= 0 && (i & 511) + x < 512)
+            q += loadPower(j);
+    }
+    sums.data[i] = q;
+}
+vec3 emissivity(int i) {
+    vec4 q = vec4(0.);
+    for (int y = -R; y <= R; y++) {
+        int j = i + y * 512;
+        if (j >= 0 && j < G)
+            q += sums.data[j];
+    }
+    // Equal-area disk estimate of the mean projected width. A luminous
+    // optically thick body has brightness P/width, not P per texel.
+    float width = max(1., 2. * sqrt(q.a / PI));
+    return q.rgb * (2. * PI * .6 / (width * scale.units.y)) * float(coat(i));
+}
+void initWorld() {
+    bool ridge = pc.style == 1;
+    vec3 upper = param(0).rgb, lower = ridge ? param(2).rgb : upper;
+    grid.world.dome = vec4(.5 * (upper + lower), 0.);
+    grid.world.gradient = vec4(.5 * (lower - upper), 0.);
+    grid.world.lobe = ridge ? vec4(0.) : vec4(param(1).rgb, 0.);
+    grid.world.direction = vec4(param(0).w, param(1).w, ridge ? 64. : 8., ridge ? 20.13150832 : 256. / 35.);
+    grid.world.rates = GI_RATES;
+    grid.world.diffuse =
+        ridge ? vec4(.18358, .43115, .37843, .00684) : vec4(.19348003, .44483471, .36168527, 0.);
+    grid.world.boundary = vec4(.53197157, .43797196, .03005648, 0.);
+    grid.world.volume = vec4(.42429, .91281, -.30091, -.83850);
+    grid.world.key = ridge ? vec4(param(1).rgb, param(1).r) : vec4(0.);
+    grid.world.units = vec4(scale.units.x, 1. / (scale.units.x * scale.units.y), 1., .25);
+}
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= G)
+        return;
+    if (pc.stage == 0) {
+        integrateX(i);
+        return;
+    }
+    if (i == 0)
+        initWorld();
+    uint c = scene.data[4 * P + i], flags = (c >> 8u) & 255u;
+    bool wall = (flags & 1u) != 0u, absorber = (flags & 2u) != 0u, wet = (flags & 4u) != 0u;
+    bool dynamic = (flags & 8u) != 0u, cloud = (flags & 64u) != 0u, block = (flags & 128u) != 0u;
+    float a = float(c >> 24u) / 255., tau = float((c >> 16u) & 255u) / 255.;
+    vec3 ext = vec3(absorber ? .60 : wet ? .015 : dynamic ? .14 : 0.);
+    vec3 scatter = vec3(0.);
+    if (pc.style == 1) {
+        float k = param(3).x;
+        ext = vec3(absorber ? .60 : k + (wet ? .015 : cloud ? .045 * a : block ? .10 * a : dynamic ? .14 : 0.));
+        scatter = k * vec3(.72, .78, .87);
+        if (cloud)
+            scatter += vec3(.90, .94, .97) * (.045 * a);
+        else if (block)
+            scatter += vec3(.29, .31, .39) * (.10 * a);
+    } else if (pc.style == 2) {
+        ext = (wet ? vec3(.021, .0095, .0063) : vec3(.0014)) + (absorber ? .60 : dynamic ? .14 : 0.);
+        scatter = wet ? vec3(.0021, .0052, .0051) : vec3(.00082, .00094, .00103);
+    }
+    vec3 rho = unpackUnorm4x8(scene.data[4 * P + G + i]).rgb;
+    vec3 response = wall       ? rho * (1. - tau)
+                    : absorber ? vec3(0.)
+                               : min(vec3(1.), scatter / max(ext, vec3(1.e-7)));
+    float opening = wall ? 0. : float(c & 255u) / 255.;
+    vec3 glow = pc.style == 1 ? vec3(0.) : (wall ? param(3) : param(2)).rgb * a;
+    vec3 body = emissivity(i);
+    Material m;
+    m.medium = pack4(vec4(wall ? vec3(.11) : ext, wall ? tau : -1.));
+    m.response = pack4(vec4(response, opening));
+    // Intrinsically luminous media excite the coating response. No owner
+    // survives import. A native material can paint this band independently.
+    float excitation = dot(body, vec3(.22, .57, .21));
+    m.emission = pack4(vec4(glow, excitation));
+    m.body = pack4(vec4(body, opening));
+    grid.cells[i] = m;
+}

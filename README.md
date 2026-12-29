@@ -69,6 +69,20 @@ uses FNA's device and queue, with sampled/storage images, storage buffers,
 SPIR-V dispatch, copies and fence-backed readback without Present.
 See [building, using and validating Down4](docs/COMPUTE.md).
 
+The [emissive material experiment](experiments/emission/README.md) uses the
+same API for direct lighting, face-specific one-bounce transport and a separate
+optical pass. It is an offline study; no game captures or textures are tracked.
+The optional [8A layered study](experiments/emission/core8a/README.md) adds
+room-anchored parallax injection, moving emissive solids and a separate
+transport reflectance without changing the default renderer.
+The [FlatLight reference](experiments/emission/flatlight/README.md) instead
+traces apertures, emissive materials and diffuse returns in a shared 2D grid.
+It uses no depth projection or constant fill and includes independent controls
+for testing illumination before bloom.
+The [fixed-budget material solver](experiments/emission/fixedgi/README.md)
+adds a native optical G-buffer, one shared reciprocal hierarchy, fixed
+diffuse and boundary scans, and asset-free Vulkan regression checks.
+
 ## Source pins
 
 - [Everest 6662](https://github.com/EverestAPI/Everest/tree/322fb9e19d890564b997657fe362d8d44b1f338d) uses

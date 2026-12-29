@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; object-src 'none'; base-uri 'none'">
+<title>8A · 跨层光照 | CelesteRender</title>
+<style>__CSS__</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+ <symbol id="strata" viewBox="0 0 24 24"><path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+ <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+ <symbol id="compare" viewBox="0 0 24 24"><path d="M12 2v20M9 5H3v14h6m6-14h6v14h-6M8 10l-2 2 2 2m8-4 2 2-2 2"/></symbol>
+ <symbol id="light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></symbol>
+</svg>
+<div class="app">
+<header>
+ <div class="brand"><svg><use href="#strata"/></svg><b>CelesteRender</b><span>8A 跨层光照</span></div>
+ <div class="actions">
+   <button id="open">载入预设</button><input type="file" id="preset" accept=".json,application/json" hidden>
+   <button id="save">保存预设</button>
+   <button id="png" class="primary"><svg><use href="#download"/></svg>导出 PNG</button>
+ </div>
+</header>
+<main>
+ <section class="scene">
+  <div class="sceneBar">
+    <div class="title"><strong id="room"></strong><span id="code"></span></div>
+    <div class="actions">
+     <div class="seg" id="thermal"><button id="hot">热态</button><button id="cold">冷态</button></div>
+     <select id="baseline" aria-label="左侧对照">
+      <option value="selfglow">左 · 仅自亮</option><option value="original">左 · 原画</option>
+      <option value="previous">左 · 旧 GI</option><option value="background">左 · 关弹块投光</option>
+      <option value="primary">左 · 无反弹</option><option value="legacy">左 · 原画反射率</option>
+     </select>
+     <button id="split" aria-pressed="false"><svg><use href="#compare"/></svg>分屏</button>
+    </div>
+  </div>
+  <div id="stage" tabindex="0" aria-label="按空格对照，方向键切换帧">
+   <canvas id="canvas" width="320" height="180"></canvas>
+   <div id="labels" hidden><span id="leftLabel"></span><span id="rightLabel"></span></div>
+   <div id="divider" hidden><span>‹ ›</span></div>
+   <div id="wait">正在载入本地场景…</div>
+  </div>
+  <div class="readout"><span id="position"></span><span id="role"></span></div>
+  <div class="timeline" id="timeline">
+    <div class="row"><div class="actions"><button id="prev" aria-label="上一帧">‹</button><span id="frame"></span><button id="next" aria-label="下一帧">›</button></div><span id="pose"></span></div>
+    <div id="states"></div>
+  </div>
+  <nav id="views"></nav>
+  <p id="caption"></p>
+  <div class="row rooms"><h2>场景</h2><span id="shotCount"></span></div>
+  <div id="shots"></div>
+ </section>
+ <aside>
+  <section>
+   <div class="row"><h2><svg><use href="#light"/></svg>光照控制</h2><button class="muted" id="reset">还原</button></div>
+   <div id="recipes"></div>
+   <div id="energy"></div>
+   <p class="helper">投光决定周围物体收到的光，不改变灯芯本身。使用“仅自亮”对照时，保留火墙等原有光源。</p>
+  </section>
+  <section>
+   <div class="row"><h2>漫反射率</h2>
+    <div class="seg"><button id="artRho">原画</button><button id="ownRho">独立材质</button></div>
+   </div>
+   <div id="reflect"></div>
+   <p id="rhoHelp" class="helper"></p>
+  </section>
+  <section>
+   <div class="row"><h2><svg><use href="#strata"/></svg>实采视差层</h2><button id="exitLayer" class="muted">返回成片</button></div>
+   <div id="planes"></div>
+   <div class="metrics">
+     <span>可见背景发光点</span><b id="luminous"></b>
+     <span>跨层采样区域</span><b id="ports"></b>
+     <span>弹块投光样本</span><b id="samples"></b>
+   </div>
+  </section>
+ </aside>
+</main>
+<footer><span>按住空格对照 · ← → 切帧 · 双击滑块还原</span><span>Vulkan 预计算 · 原生像素 320 × 180 · 离线实验</span></footer>
+<output id="notice" hidden></output>
+</div>
+<script type="application/json" id="db">__INDEX__</script>
+__BLOBS__
+<script>__JS__</script>
+</body></html>

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CelesteRender · 纯二维光照对照</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<main>
+  <header>
+    <nav aria-label="章节">
+      <button data-ch="1A">1A<span> 废城</span></button>
+      <button data-ch="4A">4A<span> 山脊</span></button>
+      <button data-ch="5A">5A<span> 镜寺</span></button>
+      <button data-ch="6A">6A<span> 倒影</span></button>
+      <button data-ch="8A">8A<span> 核心</span></button>
+    </nav>
+    <div class="pick">
+      <select id="shot" aria-label="当前房间"></select>
+      <button type="button" id="film" title="切换静帧调光与 60 fps 回放" hidden>播放</button>
+    </div>
+  </header>
+  <section id="reel" hidden>
+    <video id="player" muted controls playsinline loop preload="none"></video>
+    <p id="take"></p>
+  </section>
+  <section id="lab">
+  <div id="stage">
+    <img id="start" src="data:image/png;base64,POSTER" alt="废城起点的二维夜空光">
+    <canvas width="320" height="180" id="view" aria-label="当前渲染"></canvas>
+    <canvas width="320" height="180" id="left" aria-label="参考画面"></canvas>
+    <div id="line" hidden><b>‹ ›</b></div>
+    <input id="wipe" type="range" min="0" max="1000" step="1" value="0" aria-label="参考图占比，左右拖动比较">
+  </div>
+  <div class="compare">
+    <select id="ref" aria-label="左侧固定对照">
+      <option value="off">旧版去常数光</option>
+      <option value="art">原始像素画</option>
+      <option value="local">只留局部灯</option>
+      <option value="uniform">同能量平铺</option>
+      <option value="direct">关闭反弹</option>
+      <option value="reflection">反弹光 ×4</option>
+      <option value="unblocked">不挡光的角色</option>
+      <option value="delta">遮挡差值 ×3</option>
+      <option value="sources">开口与光源</option>
+    </select>
+    <button id="split">分屏</button>
+    <small id="hint">拖动画面比较</small>
+    <label class="bloom"><input type="checkbox" id="bloom">Bloom</label>
+    <button id="reset">复位</button>
+  </div>
+  <section class="sliders">
+    <label><span><b id="powerLabel">夜空光</b><output id="pv">1.00×</output></span>
+      <input id="power" type="range" value="100" min="0" max="200" step="5"></label>
+    <label><span><b>反弹强度</b><output id="bv">1.00×</output></span>
+      <input id="bounce" type="range" value="100" min="0" max="200" step="5"></label>
+    <label><span><b>曝光</b><output id="evv">0 EV</output></span>
+      <input id="ev" type="range" value="0" min="-2" max="2" step="0.1"></label>
+  </section>
+  <p id="description" aria-live="polite"></p>
+  <div class="tiles" aria-label="选择固定对照，点按后可拖动分界线">
+    <button data-ref="local"><canvas width="320" height="180"></canvas>只留局部灯</button>
+    <button data-ref="uniform"><canvas width="320" height="180"></canvas>同能量平铺</button>
+    <button data-ref="sources"><canvas width="320" height="180"></canvas>开口与光源</button>
+    <button data-ref="delta"><canvas width="320" height="180"></canvas>遮挡差值 ×3</button>
+  </div>
+  <p id="referenceText" hidden></p>
+  <div class="chart" aria-label="当前帧原有可见轮廓中近黑像素的比例，越低越好">
+    <strong>近黑轮廓</strong>
+    <span>旧版去常数光</span><div><i id="oldbar"></i></div><output id="oldn"></output>
+    <span>当前</span><div><i id="newbar"></i></div><output id="newn"></output>
+  </div>
+  </section>
+  <details>
+    <summary>全部房间和测量口径</summary>
+    <p>下表为默认光照、Bloom 关闭时的固定结果。每个房间选取同一批旧版正常打光可见、无自发光的前景实心外沿。关闭常数光后，若最亮 RGB 通道 ≤ 8/255，就计为近黑。外沿样本跨帧累计，不代表关卡通关率。</p>
+    <div id="table"></div>
+    <p>旧版按同帧实录重算，仅去掉最终填充。新方案更换了光源、传输和显示曲线；要单独看新增投光的作用，请选「只留局部灯」。所有参考图都固定在默认曝光和无 Bloom，拖动滑块只改变当前图。</p>
+    <p>纯 XY，三次漫反射。天空和灯芯的可见颜色独立于外投功率。关闭角色遮挡只改变光路，不移除角色。分屏时左边是参考，右边是当前结果；按住空格暂看参考图。视频使用固定参数，不能通过滑块调整。全部数据随文件离线加载。</p>
+  </details>
+  <p id="error" role="alert" hidden></p>
+</main>
+<script type="application/json" id="catalog">CATALOG</script>
+PAYLOAD
+<script>/*MIX*/</script>
+<script>/*VIEW*/</script>
+</body>
+</html>

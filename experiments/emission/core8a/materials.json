@@ -1,0 +1,35 @@
+{
+  "planes": [
+    {"height":28, "rough":0.84, "rho":[0.34,0.25,0.18], "coldRho":[0.23,0.21,0.35],
+     "hot":{"ee761f":0.80,"ffba2a":1.85,"ffd16e":2.10},
+     "cold":{"13a4ed":0.46,"1fe9ff":0.99}},
+    {"height":16, "rough":0.89, "rho":[0.29,0.22,0.16], "coldRho":[0.19,0.17,0.29],
+     "hot":{}, "cold":{}},
+    {"height":8, "rough":0.66, "rho":[0.38,0.225,0.15], "coldRho":[0.21,0.25,0.45],
+     "hot":{"ff8c0f":1.00,"ffcb42":2.40},
+     "cold":{"00aaff":0.50,"38dbff":1.12}}
+  ],
+  "basalt":{"rho":[0.38,0.29,0.35]},
+  "wall":{"rho":[0.33,0.29,0.22]},
+  "frontShare":0.72,
+  "depth25":{
+    "terrain":[-6,0,8], "block":[-5,1,7], "backgroundTile":-5, "medium":[-5,5],
+    "parallaxReceivers":[-28,-16,-8],
+    "actor":{"center":0,"thickness":6,"sigma":0.60},
+    "source":{"fireball":8,"block":5.5,"fragment":5,"magma":8,"local":6.5,"port":0},
+    "reflector":{"z":12,"reflectance":0.80,"share":0.58,"slope":[0,-0.50],"spread":0.26},
+    "sheetRadius":80,"sheetSoftness":7,"directionalFill":0.85
+  },
+  "fireball":{
+    "surface":{"ff350f":1.48,"c21f11":0.38,"ffa808":2.8,"851212":0.075},
+    "radiance":[1.0,0.175,0.022],"power":74.0,"extent":6.75,"reach":62,"radius":6
+  },
+  "block":{
+    "shell":{"ff350f":0.86,"c21f11":0.28,"ff5e19":1.1},
+    "core":{"ffcd3d":2.45,"ff773d":1.38,"ffe18b":2.65,"ffffff":1.42,"ffa6d2":1.1,"5f0f13":0.095},
+    "cold":{"5fcde4":0.13,"639bff":0.06,"ffffff":0.09},
+    "rho":[0.32,0.21,0.19],"coldRho":[0.27,0.45,0.63],
+    "radiance":[1.0,0.128,0.022],"powerPerPixel":0.54,"reach":76,"radius":4.5
+  },
+  "environment":{"hot":[1.0,0.335,0.058],"cold":[0.10,0.58,1.0],"power":0.46}
+}

@@ -1,0 +1,150 @@
+#version 450
+layout(local_size_x = 32, local_size_y = 4) in;
+const int C = 32, K = 4, A = 3, STEP = 16;
+#include "optics.glsl"
+// The same albedo field couples every direction of every diffuse return.
+layout(std430, binding = 0) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(std430, binding = 1) buffer Fields {
+    vec4 data[];
+}
+field;
+layout(std430, binding = 2) buffer Carry {
+    uvec4 data[];
+}
+carry;
+layout(std430, binding = 3) buffer Bins {
+    vec4 data[];
+}
+bins;
+layout(push_constant) uniform PC {
+    int col;
+    int passN;
+    int unused;
+    int option;
+}
+pc;
+#define W (320 + 2 * pc.option)
+#define H (180 + 2 * pc.option)
+#define N (W * H)
+const int L = C * K, ROWS = C - STEP;
+const float PI = 3.1415926536;
+// The zero pole is shared by scattering and the broad wall response.
+const float lambda[A] = float[](0., .0055073, .0237002);
+const float weights[A] = float[](.1467264, .6063328, .2469408);
+shared vec4 minOut[A * L];
+shared vec4 binsLocal[3 * L];
+bool inside(ivec2 p) {
+    return p.x >= 0 && p.x < W && p.y >= 0 && p.y < H;
+}
+int side(ivec2 n) {
+    return n.x > 0 ? 0 : (n.x < 0 ? 1 : n.y > 0 ? 2 : 3);
+}
+vec4 outgoing(int i, ivec2 n) {
+    int k = side(n);
+    uvec4 pair = carry.data[2 * 8 * 512 * 4 * 4 + (1 + (k >> 1)) * N + i];
+    return unpack4((k & 1) == 0 ? pair.xy : pair.zw);
+}
+void combine() {
+    int i = int(gl_WorkGroupID.x) * L + int(gl_LocalInvocationIndex);
+    if (i >= N)
+        return;
+    vec4 mean = vec4(0.);
+    vec4 F[4];
+    for (int k = 0; k < 4; k++)
+        F[k] = vec4(0.);
+    for (int b = 0; b < 8; b++) {
+        int idx = (b * N + i) * 3;
+        mean += bins.data[idx];
+        int a = (b & 2) == 0 ? 1 : 0, t = (b & 1) == 0 ? 0 : 1;
+        F[(b < 4 ? 0 : 2) + a] += bins.data[idx + 1];
+        F[(b < 4 ? 2 : 0) + t] += bins.data[idx + 2];
+    }
+    mean /= float(K * 8);
+    float unit = grid.world.units.x;
+    field.data[2 * P + 5 * N + i] = mean * unit;
+    for (int k = 0; k < 4; k++) {
+        field.data[2 * P + (6 + k) * N + i] = F[k] * (unit * PI / float(K * 8));
+    }
+}
+void main() {
+    if (pc.col >= W) {
+        combine();
+        return;
+    }
+    int b = int(gl_WorkGroupID.z);
+    bool tr = b >= 4;
+    ivec2 extent = (tr ? ivec2(H, W) : ivec2(W, H));
+    int base = int(gl_WorkGroupID.x) * ROWS;
+    if (base >= extent.y || pc.col >= extent.x)
+        return;
+    int j = int(gl_LocalInvocationID.x), d = int(gl_LocalInvocationID.y);
+    int lane = j + d * C, r = base + j;
+    bool valid = r < extent.y, writeRow = valid && j < ROWS;
+    int sx = (b & 2) == 0 ? 1 : -1, sy = (b & 1) == 0 ? 1 : -1;
+    ivec2 major = tr ? ivec2(0, sx) : ivec2(sx, 0);
+    ivec2 minor = tr ? ivec2(-sy, 0) : ivec2(0, -sy);
+    float theta = (float(d) + .5) * PI / (4. * float(K));
+    float c = cos(theta), s = sin(theta), t = s / c;
+    int pp = (pc.col / STEP) & 1;
+    int f = ((b * 512 + r) * K + d) * A;
+    int stride = 8 * 512 * K * A;
+    vec4 left[A];
+    for (int k = 0; k < A; k++)
+        left[k] = (valid && pc.col > 0) ? uintBitsToFloat(carry.data[pp * stride + f + k]) : vec4(0.);
+    for (int z = 0; z < STEP; z++) {
+        int col = pc.col + z;
+        ivec2 p = ivec2(sx > 0 ? col : extent.x - 1 - col, sy > 0 ? r : extent.y - 1 - r);
+        if (tr)
+            p = p.yx;
+        bool ok = valid && col < extent.x;
+        ivec2 at = clamp(p, ivec2(0), ivec2(W, H) - 1);
+        int address = at.y * W + at.x;
+        uvec4 cell = carry.data[2 * 8 * 512 * 4 * 4 + address];
+        bool wall = tail(cell.xy) >= 0.;
+        vec3 extinction = spectrum(cell.xy);
+        vec4 sigma = vec4(extinction, dot(extinction, vec3(.22, .57, .21)));
+        vec4 S = unpack4(cell.zw);
+        vec4 rightWall = outgoing(address, major) * float(ok);
+        vec4 lowerWall = outgoing(address, minor);
+        vec4 h[A], chi[A];
+        for (int k = 0; k < A; k++) {
+            vec4 a = (sigma + lambda[k]) / c;
+            h[k] = exp(-.5 * a);
+            chi[k] = mix(1. - a * .5 + a * a * (1. / 6.), (1. - h[k] * h[k]) / max(a, vec4(1.e-7)),
+                         greaterThan(a, vec4(.01)));
+            vec4 src = k == 0 ? S : vec4(0.);
+            vec4 outY = mix(src, left[k], chi[k]);
+            if (wall)
+                outY = lowerWall * weights[k];
+            minOut[k * L + lane] = ok ? outY : vec4(0.);
+        }
+        barrier();
+        vec4 center = vec4(0.);
+        for (int k = 0; k < A; k++) {
+            vec4 up = j < C - 1 ? minOut[k * L + lane + 1] : vec4(0.);
+            vec4 src = k == 0 ? S : vec4(0.);
+            center += mix(src, left[k], h[k]) * float(ok && !wall);
+            vec4 through = mix(mix(src, left[k], h[k] * h[k]), mix(src, up, chi[k]), t);
+            left[k] = (ok && !wall) ? through : rightWall * weights[k];
+            if (z == STEP - 1 && writeRow)
+                carry.data[(1 - pp) * stride + f + k] = floatBitsToUint(left[k]);
+        }
+        binsLocal[lane] = center;
+        binsLocal[L + lane] = center * c;
+        binsLocal[2 * L + lane] = center * s;
+        barrier();
+        if (d == 0 && writeRow && ok && inside(p)) {
+            int id = (b * N + p.y * W + p.x) * 3;
+            for (int m = 0; m < 3; m++) {
+                vec4 v = vec4(0.);
+                for (int a = 0; a < K; a++)
+                    v += binsLocal[m * L + j + a * C];
+                bins.data[id + m] = v;
+            }
+        }
+    }
+}

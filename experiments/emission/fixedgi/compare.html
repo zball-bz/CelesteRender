@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CelesteRender · 材质场</title>
+<style>
+/*STANDALONE*/
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 var(--font-sans);color:var(--foreground)}
+button,select,input{font:inherit;color:inherit;cursor:pointer}
+button,select{border:1px solid var(--border);padding:6px 10px;border-radius:var(--radius);background:transparent}
+button[aria-pressed=true]{background:var(--secondary);border-color:var(--foreground);font-weight:600}
+button:focus-visible,select:focus-visible,#stage:focus-within{outline:2px solid var(--ring);outline-offset:2px}
+#tabs,.control,.group,.measure,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#tabs{margin:0 0 10px}#tabs button{flex:1;white-space:nowrap}#tabs select{max-width:180px}
+.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+#stage{--p:50%;position:relative;aspect-ratio:16/9;isolation:isolate;overflow:hidden;border-radius:var(--radius);background:#0c111a}
+#stage img,.plate,#handle,#slider{position:absolute;inset:0;width:100%;height:100%}
+img{image-rendering:pixelated;user-select:none;-webkit-user-drag:none}
+.plate img:nth-child(-n+2){z-index:1;clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+#stage.delta .plate{isolation:isolate;filter:brightness(6)}
+#stage.delta img:nth-child(-n+2){clip-path:none;mix-blend-mode:difference}
+#stage.delta #slider,#stage.delta #handle{display:none}
+#handle{inset:0 auto 0 var(--p);width:2px;z-index:2;background:rgba(255,255,255,.9);box-shadow:0 0 6px #0006;transform:translateX(-50%)}
+#handle span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:3px 6px;background:#151923cc;border:1px solid #fffa;border-radius:15px;color:white;font-size:15px;line-height:20px}
+#slider{display:block;margin:0;opacity:0;z-index:5;cursor:ew-resize;touch-action:pan-y}
+#stage label{position:absolute;top:9px;z-index:3;padding:4px 9px;background:#101522dd;color:#fff;border-radius:5px;font-size:12px;pointer-events:none}
+#lhs{left:9px}#rhs{right:9px}
+.control{justify-content:space-between;margin:10px 0 12px;gap:8px}
+.group button{font-size:12px;padding:5px 9px}
+.measure{font-size:13px;justify-content:space-between;font-variant-numeric:tabular-nums}
+.measure .strong{font-size:16px;font-weight:600}
+.muted{color:var(--muted-foreground);font-size:12px}
+.divider{border-top:1px solid var(--border);margin:14px 0 12px}
+.legend{gap:14px;font-size:12px}
+.legend i{display:inline-block;width:12px;height:3px;margin-right:5px;vertical-align:middle;border-radius:8px}
+.leg{display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap}
+#chart{width:100%;height:172px;display:block;overflow:visible}
+@media(max-width:490px){
+ #tabs{gap:4px}#tabs button{padding:6px 7px;font-size:12px}
+ #tabs button span{display:block;font-size:10.5px;font-weight:400}
+ #stage label{font-size:11px;top:7px}
+ .control{margin:8px 0} .measure{font-size:12px} .measure .strong{font-size:14px}
+}
+</style>
+</head>
+<body>
+<div id="tabs" role="group" aria-label="代表场景">__TABS__</div>
+<div id="stage">
+__PANELS__
+<div id="handle"><span>↔</span></div>
+<label for="slider" id="lhs">上版混合</label><label for="slider" id="rhs">统一材质</label>
+<input id="slider" type="range" min="0" max="100" step="0.1" value="50" aria-label="拖动比较两种方案">
+</div>
+<div class="control">
+<div class="group"><button id="previous" aria-pressed="true">上版</button><button id="reference" aria-pressed="false">1024 向参考</button><button id="delta" aria-pressed="false">差值 ×6</button></div>
+<div class="muted" id="error"></div>
+</div>
+<div class="measure" aria-live="polite">
+<span>上版 <span class="mono strong" id="old"></span> → 统一材质 <span class="mono strong" id="new"></span> ms</span>
+<span class="muted" id="cells"></span>
+</div>
+<div class="divider"></div>
+<div class="leg"><b>同一空场 · 只改变发光采样数</b><div class="legend">
+<span><i style="background:var(--chart-2)"></i>上版</span><span><i style="background:var(--chart-1)"></i>材质默认档</span></div></div>
+<svg id="chart" role="img" aria-label="发光采样数与 GPU 毫秒的关系"></svg>
+<div class="muted">RTX 4090 · 448 × 308 · GPU 中位数（ms）。横轴按测试档位排列；上版测至 256 个，未测点不外推。</div>
+<script>
+const cases=__CASES__,series=__SERIES__;
+const $=s=>document.getElementById(s);
+let current=0,side='previous';
+function display(i){
+ current=i;
+ const row=cases[i];
+ const profile=$('profile')?.value || 'material';
+ document.querySelectorAll('.plate').forEach((item,j)=>{
+    item.hidden=i!==j;
+    if(i===j)for(const image of item.children)image.hidden=![side,profile].includes(image.dataset.mode);
+ });
+ document.querySelectorAll('#tabs button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+ if($('more'))$('more').value=i;
+ $('error').textContent='相对 1024 向 · 像素误差 P99  '+row.e[profile]+' / 255';
+ $('old').textContent=row.a.toFixed(2);
+ $('new').textContent=row.b[profile].toFixed(2);
+ $('cells').textContent=row.chapter+' · '+row.name+' · '+row.count+' 条旧发光记录';
+}
+function choose(name){
+ side=name;
+ for(const k of ['previous','reference'])$(k).setAttribute('aria-pressed',k===side);
+ $('lhs').textContent=name==='previous'?'上版混合':'1024 向参考';
+ display(current);
+}
+$('previous').onclick=()=>choose('previous');
+$('reference').onclick=()=>choose('reference');
+$('delta').onclick=()=>{
+ const enabled=$('stage').classList.toggle('delta');
+ $('delta').setAttribute('aria-pressed',enabled);
+ $('rhs').textContent=enabled?'绝对差值 ×6':'统一材质';
+};
+$('slider').oninput=()=>{$('stage').style.setProperty('--p',$('slider').value+'%')};
+document.querySelectorAll('#tabs button').forEach((b,i)=>b.onclick=()=>display(i));
+if($('more'))$('more').onchange=e=>display(Number(e.target.value));
+if($('profile'))$('profile').onchange=()=>display(current);
+display(0);
+function draw(){
+ let w=$('chart').clientWidth,top=18,bottom=145;
+ const x=i=>34+i*(w-60)/(series.x.length-1), y=v=>bottom-v*(bottom-top)/25;
+ let lines='',marks='';
+ function text(x,y,label,anchor='middle',color='currentColor',size=11){
+    return '<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'" fill="'+color+'" font-size="'+size+'">'+label+'</text>';
+ }
+ for(let v of [0,5,10,15,20,25]){
+    lines+='<line x1="32" y1="'+y(v)+'" x2="'+(w-12)+'" y2="'+y(v)+'" stroke="var(--border)"/>';
+    lines+=text(24,y(v)+4,v,'end','var(--muted-foreground)');
+ }
+ series.x.forEach((k,i)=>{lines+=text(x(i),163,k,'middle','var(--muted-foreground)')});
+ for(const [vals,color] of [[series.a,'var(--chart-2)'],[series.b,'var(--chart-1)']]){
+    lines+='<polyline points="'+vals.map((v,i)=>x(i)+','+y(v)).join(' ')+'" fill="none" stroke="'+color+'" stroke-width="2.4" stroke-linejoin="round"/>';
+    for(const [i,n] of vals.entries()){
+        marks+='<circle cx="'+x(i)+'" cy="'+y(n)+'" r="3.8" fill="'+color+'"><title>'+series.x[i]+' 记录 · '+n.toFixed(3)+' ms</title></circle>';
+    }
+    const j=vals.length-1;
+    marks+=text(x(j),y(vals[j])-9,vals[j].toFixed(2),'middle',color,12);
+ }
+ $('chart').innerHTML=lines+marks;
+}
+draw();
+new ResizeObserver(draw).observe($('chart'));
+</script>
+</body></html>

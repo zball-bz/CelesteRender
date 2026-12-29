@@ -1,0 +1,90 @@
+#version 450
+// A rational ray from a pixel centre repeats at (x+q,y+p). Lanes with
+// identical x mod q trace a single line, not independent 156-pixel walks.
+// The suffix-min scan returns two events: the next air boundary and the
+// first emitting inclusion (or material break). Work is fixed by the LUT.
+layout(local_size_x = 512) in;
+const int P = 320 * 180;
+layout(std430, binding = 0) readonly buffer Tags {
+    uint data[];
+}
+tags;
+layout(std430, binding = 1) readonly buffer Rays {
+    vec4 data[];
+}
+dirs;
+layout(std430, binding = 2) writeonly buffer Events {
+    uint data[];
+}
+stops;
+layout(push_constant) uniform Settings {
+    int count, reserved, guard, offset;
+}
+pc;
+const uint INF = 65535u;
+shared uvec2 scan[2][512];
+
+ivec2 local(int x, int y, int b, ivec2 extent) {
+    ivec2 a = ivec2((b & 1) == 0 ? x : extent.x - 1 - x, (b & 2) == 0 ? y : extent.y - 1 - y);
+    return ((b & 4) == 0 ? a : a.yx) - pc.guard;
+}
+uint material(ivec2 p) {
+    ivec2 x = clamp(p + 96, ivec2(0), ivec2(511, 371));
+    return tags.data[512 * x.y + x.x];
+}
+bool inside(ivec2 p, int g) {
+    return all(greaterThanEqual(p, ivec2(-g))) && all(lessThan(p, ivec2(320 + g, 180 + g)));
+}
+void main() {
+    int rayId = int(gl_WorkGroupID.y);
+    int b = rayId & 7;
+    ivec2 size = ivec2(320, 180) + 2 * pc.guard;
+    ivec2 extent = (b & 4) == 0 ? size : size.yx;
+    int row = int(gl_WorkGroupID.x);
+    if (row >= extent.y)
+        return;
+    int x = int(gl_LocalInvocationIndex);
+    int head = (pc.offset + rayId) * 34;
+    ivec3 meta = floatBitsToInt(dirs.data[head + 1].xyz);
+    int q = max(abs(meta.x), abs(meta.y)), p = min(abs(meta.x), abs(meta.y));
+    int period = x / q;
+    int y = (row + period * p) % extent.y;
+    ivec2 source = local(x, y, b, extent);
+    uint code = material(source) & 255u;
+    uvec2 hits = uvec2(INF);
+    // Scan exactly one period, even when the first neighbour is air.
+    for (int i = 0; i < meta.z; i++) {
+        ivec2 d = floatBitsToInt(dirs.data[head + 2 + i].xy);
+        ivec2 at = source + d;
+        uint cell = material(at);
+        bool valid = inside(at, pc.guard);
+        bool air = (cell & 256u) == 0u;
+        bool same = inside(at, 0) && (cell & 255u) == code && !air;
+        bool bright = (cell & 512u) != 0u;
+        uint id = uint(2 * (32 * period + i));
+        hits.x = min(hits.x, (!valid || air) ? id + uint(!valid) : INF);
+        hits.y = min(hits.y, (!same || bright) ? id + uint(!same) : INF);
+    }
+    int buf = 0;
+    scan[0][x] = hits;
+    barrier();
+    for (int delta = q; delta <= 156; delta *= 2) {
+        int other = min(511, x + delta);
+        uvec2 farHit = scan[buf][other];
+        if (x + delta < extent.x)
+            hits = min(hits, farHit);
+        buf = 1 - buf;
+        scan[buf][x] = hits;
+        barrier();
+    }
+    if (!inside(source, 0))
+        return;
+    // Zero means outside, otherwise (period*32 + event) + 1.
+    uvec2 ids = ((hits >> 1u) - uint(32 * period)) + 1u;
+    if ((hits.x & 1u) != 0u)
+        ids.x = 0u;
+    if ((hits.y & 1u) != 0u)
+        ids.y = 0u;
+    int address = rayId * P + source.y * 320 + source.x;
+    stops.data[address] = ids.x | (ids.y << 16u);
+}

@@ -1,0 +1,119 @@
+#version 450
+#include "optics.glsl"
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer Detector {
+    vec4 data[];
+}
+detector;
+layout(std430, binding = 1) readonly buffer Grid {
+    World world;
+    Material cells[];
+}
+grid;
+layout(std430, binding = 2) buffer Layers {
+    vec4 data[];
+}
+field;
+layout(push_constant) uniform Settings {
+    uint count;
+    uint reserved;
+    uint angles;
+    uint limit;
+}
+pc;
+const float PI = 3.141592653589793;
+const int W = 320, H = 180, FACES = 3, AIR_D = 2, AIR_B = 7;
+int pos(ivec2 p) {
+    return p.y * 320 + p.x;
+}
+int airAt(int plane, ivec2 p) {
+    int g = int(pc.limit), w = W + 2 * g;
+    return 2 * P + (plane - 2) * w * (H + 2 * g) + (p.y + g) * w + p.x + g;
+}
+float skinResponse(float skin, float depth) {
+    float z = 1.67834699 * skin / max(.05, depth);
+    return (1. + z) * exp(-z);
+}
+layout(std430, binding = 3) readonly buffer Rays {
+    vec4 data[];
+}
+dirs;
+layout(std430, binding = 4) readonly buffer Events {
+    uint data[];
+}
+stops;
+// Decode a single scan hit. All returned addresses remain valid even if
+// the hit is beyond the artistic cut-off. Never use a second boundary.
+vec4 decodeEvent(uint word, int head, ivec2 p, ivec2 shift, vec4 rayData, out ivec2 at, out int side) {
+    int t = int(max(1u, word)) - 1;
+    vec4 v = dirs.data[head + 2 + (t & 31)];
+    at = p + (t >> 5) * shift + floatBitsToInt(v.xy);
+    if (word == 0u)
+        at = p;
+    side = floatBitsToInt(v.z);
+    float d = rayData.z * float(t >> 5) + v.w;
+    return vec4(d, float(word > 0u), 0., 0.);
+}
+
+void skin(ivec2 p, float depth, vec2 normal, out vec3 D, out vec3 B, out float excitation) {
+    D = vec3(0.);
+    B = vec3(0.);
+    float coverage = 0.;
+    float range = min(156., 27. * depth);
+    float shine = 0.;
+    for (uint i = 0u; i < pc.count; i++) {
+        int head = int(i + pc.angles) * 34;
+        vec4 dir = dirs.data[head];
+        ivec2 stepXY = floatBitsToInt(dirs.data[head + 1].xy);
+        uint h = stops.data[int(i) * P + pos(p)];
+        ivec2 air, emit;
+        int side, unused;
+        vec4 hit = decodeEvent(h & 65535u, head, p, stepXY, dir, air, side);
+        vec4 gem = decodeEvent(h >> 16u, head, p, stepXY, dir, emit, unused);
+        float r = hit.x;
+        float w = 2. * dir.w * hit.y * float(r < range) *
+                  mix(skinResponse(r, depth), skinResponse(r, depth * 5.4), .23);
+        coverage += w;
+        w *= max(.15, 1. + dot(normal, dir.xy));
+        vec4 direct = field.data[airAt(3 + side, air)];
+        D += w * direct.rgb;
+        B += w * field.data[airAt(8 + side, air)].rgb;
+        shine += w * direct.a * exp(-1.18 * max(0., r - .5));
+        Material e = grid.cells[atGrid(emit + 96)];
+        float inward = .5 * (1. - tail(e.medium));
+        D += spectrum(e.emission) *
+             (gem.y * float(gem.x < range) * dir.w * skinResponse(gem.x, depth * 3.) * inward);
+    }
+    D /= max(1., coverage);
+    B /= max(1., coverage);
+    excitation = shine / max(1., coverage);
+}
+vec3 airLight(ivec2 p, int mean, int sides, vec2 normal) {
+    vec3 value = field.data[airAt(mean, p)].rgb;
+    vec3 x = field.data[airAt(sides, p)].rgb - field.data[airAt(sides + 1, p)].rgb;
+    vec3 y = field.data[airAt(sides + 2, p)].rgb - field.data[airAt(sides + 3, p)].rgb;
+    return max(vec3(0.), value + (normal.x * x + normal.y * y) / PI);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= W || p.y >= H)
+        return;
+    int i = pos(p);
+    vec4 response = detector.data[i], shape = detector.data[P + i];
+    vec2 normal = shape.xy;
+    vec3 D, B;
+    float excitation;
+    Material cell = grid.cells[atGrid(p + 96)];
+    skin(p, shape.z, normal, D, B, excitation);
+    bool wall = boundary(cell);
+    if (!wall) {
+        D = airLight(p, AIR_D, FACES, normal);
+        B = airLight(p, AIR_B, 8, normal);
+        excitation = field.data[airAt(AIR_D, p)].a;
+    }
+    vec3 diffuseD = mix(D, vec3(dot(D, vec3(1. / 3.))), response.a);
+    vec3 diffuseB = mix(B, vec3(dot(B, vec3(1. / 3.))), response.a);
+    field.data[i] = vec4(response.rgb * diffuseD, excitation);
+    field.data[P + i] = vec4(response.rgb * diffuseB, dot(D + B, vec3(.28, .52, .20)));
+}
