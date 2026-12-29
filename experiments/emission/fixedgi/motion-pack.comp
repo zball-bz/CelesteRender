@@ -1,0 +1,25 @@
+#version 450
+// Match the existing compact readback layout. Do not fuse products with
+// sums: the host ABI evaluates the three binary32 terms in this order.
+#include "optics.glsl"
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer Light { vec4 values[]; } field;
+layout(std430, binding = 1) writeonly buffer Film { float data[]; } film;
+layout(push_constant) uniform Size { uint pitch; } pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x, n = pc.pitch;
+    if (i >= n)
+        return;
+    uint base = 2u * uint(P) + i;
+    for (uint side = 0; side < 2; ++side) {
+        uint j = base + (4u - side) * n;
+        precise vec3 rgb = field.values[j].rgb + field.values[j + 5u * n].rgb;
+        precise float luma = .21 * rgb.r + .72 * rgb.g + .07 * rgb.b;
+        film.data[side * n + i] = luma;
+    }
+    film.data[2u * n + i] = field.values[base].w + field.values[base + 5u * n].w;
+    vec2 optical = field.values[base + 10u * n].xy;
+    film.data[3u * n + i] = optical.x;
+    film.data[4u * n + i] = optical.y;
+}

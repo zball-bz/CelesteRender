@@ -1,0 +1,282 @@
+#version 450
+#include "common.glsl"
+#include "cubature.glsl"
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer Topology { uvec4 tag[]; } surface;
+layout(std430, binding = 3) readonly buffer Moments { uvec2 data[]; } incident;
+layout(std430, binding = 4) buffer Next { ivec4 data[]; } arrivals;
+layout(std430, binding = 5) buffer Detector { ivec4 data[]; } detector;
+layout(std430, binding = 6) readonly buffer Media { vec4 params; } media;
+
+// Portable, order-independent reduction. Every test function and
+// direction cosine has modulus <= 1. A single absolute bound covers
+// all 12 detector additions (or all 80 reprojected components), so
+// the component atomics need not serialize on their return values.
+float maximum(vec4 a) {
+    return max(max(a.r, a.g), max(a.b, a.a));
+}
+#define CHECK_SUM(dst, magnitude) { \
+    float bound = ceil((magnitude) * SCALE); \
+    if (!(bound <= 2.e9)) { atomicOr(bank.invalid, 4u); bound = 0.; } \
+    int previous = atomicAdd(dst, int(bound)); \
+    if (float(previous) + bound > 2.e9) atomicOr(bank.invalid, 4u); \
+}
+#define DEPOSIT(dst, value) { \
+    ivec4 q = ivec4(round((value) * SCALE)); \
+    atomicAdd(dst.x, q.x); atomicAdd(dst.y, q.y); atomicAdd(dst.z, q.z); \
+    if (q.w != 0) atomicAdd(dst.w, q.w); \
+}
+
+int tile(ivec2 p) { return p.y * WIDTH + p.x; }
+bool inside(ivec2 p) {
+    return all(greaterThanEqual(p, ivec2(0))) && p.x < WIDTH && p.y < HEIGHT;
+}
+
+struct Strip {
+    mat4 source;  // power per projected width, one vec4 per response pole
+    vec2 d;       // absolute direction, mirrored into the first quadrant
+    ivec2 stepXY;
+    bool wet;
+};
+struct History {
+    vec4 tr;      // attenuation in materials, separate from distance response
+    float distance;
+};
+vec4 power(Strip s, float distance) {
+    vec4 e = s.source * exp(-grid.world.rates * distance);
+    e.w = dot(vec2(s.source[2].w, s.source[3].w), exp(-vec2(.0075, .20) * distance));
+    return e;
+}
+
+// Collect the power reaching a *different* dielectric. Reproject before
+// the next Snell event, never convert a focused ray to a diffuse lamp.
+void intercept(Strip ray, History path, ivec2 p, int ax, float width, float center) {
+    if (width <= 0. || pc.last != 0)
+        return;
+    int stepN = ray.stepXY[ax], stepT = ray.stepXY[1 - ax];
+    ivec2 near = p - int(stepN > 0) * unit(ax);
+    if (!inside(near))
+        return;
+    int edge = int((surface.tag[tile(near)].z >> (16 * ax)) & 32767u) - 1;
+    if (edge < 0 || edge >= ACTIVE)
+        return;
+    float tangent = ray.d[1 - ax];
+    bool normal = ray.d[ax] >= tangent;
+    float t = min(ray.d.x, ray.d.y) / max(ray.d.x, ray.d.y);
+    int band = int(t * 16. >= knot(normal, 1)) + int(t * 16. >= knot(normal, 2)) +
+               int(t * 16. >= knot(normal, 3));
+    int fan = (normal ? 0 : 4) + 2 * int(stepN < 0) + int(stepT > 0);
+    int base = slot(edge, fan, band);
+    vec2 r = domain(normal, band);
+    float z = clamp(2. * (tangent - r.x) / (r.y - r.x) - 1., -1., 1.);
+    float x = float(stepT) * clamp(2. * center - 1., -1., 1.);
+    float test[TERMS] = float[](1., z, .5 * (3. * z * z - 1.), x, x * z);
+    float peak = 0.;
+    for (int k = 0; k < ORDERS; ++k) {
+        vec4 value = ray.source[k] * path.tr * exp(-poles(k) * path.distance) * width;
+        peak = max(peak, maximum(abs(value)));
+        for (int j = 0; j < TERMS; ++j) {
+            int id = base + j * ORDERS + k;
+            DEPOSIT(arrivals.data[id], test[j] * value)
+        }
+    }
+    CHECK_SUM(arrivals.data[boundSlot(base)].x, peak)
+}
+
+// In mirrored cell coordinates let s = v*x + u*(1-y), (u,v) = |dir|.
+// On each diagonal of cells the projected intervals [0,u+v] tile the
+// line. The chord is min(s,u,v,u+v-s)/(u*v). Integrate the two triangular
+// ends and central plateau exactly over a finite interval [a,b].
+float chord(vec2 dir, float a, float b) {
+    float l = min(dir.x, dir.y), r = max(dir.x, dir.y);
+    float left = max(0., min(l, b) - a);
+    float right = max(0., b - max(r, a));
+    float loss = left * (l - a - .5 * left) + right * (b - r - .5 * right);
+    return clamp(1. - loss / ((b - a) * l), 0., 1.) / r;
+}
+
+bool visit(Strip ray, inout History path, ivec2 p, float a, float b) {
+    if (!inside(p) || b <= a)
+        return false;
+    uvec4 info = surface.tag[tile(p)];
+    vec4 material = unpack4(info.xy);
+    bool wall = material.w >= 0.;
+    if (material.w == 0.)
+        return false;
+    if (!wall && (info.w != 0u) != ray.wet) {
+        float u = ray.d.x, v = ray.d.y;
+        // x entrance occupies [0,u], y entrance [u,u+v].
+        float l = min(u, b), r = max(u, a);
+        intercept(ray, path, p, 0, l - a, 1. - .5 * (a + l) / u);
+        intercept(ray, path, p, 1, b - r, (.5 * (r + b) - u) / v);
+        return false;
+    }
+    float length = chord(ray.d, a, b);
+    if (wall) {
+        // A run of transmitting wall texels pays the sheet loss once.
+        int ax = .5 * (a + b) < ray.d.x ? 0 : 1;
+        ivec2 prev = p - ray.stepXY * unit(ax);
+        if (!inside(prev) || tail(surface.tag[tile(prev)].xy) < 0.)
+            path.tr *= min(vec4(1.), material.w * exp(material.rgbg));
+    }
+    vec4 halfStep = exp(-.5 * length * material.rgbg);
+    path.tr *= halfStep;
+    path.distance += .5 * length;
+    ivec2 at = p - (pc.pad - pc.guard);
+    ivec2 dims = ivec2(320, 180) + 2 * pc.guard;
+    if (!wall && all(greaterThanEqual(at, ivec2(0))) && all(lessThan(at, dims))) {
+        int i = at.y * dims.x + at.x;
+        int pitch = dims.x * dims.y;
+        int fx = i + (1 + int(ray.stepXY.x > 0)) * pitch;
+        int fy = i + (3 + int(ray.stepXY.y > 0)) * pitch;
+        // Volume estimator: power times residence length. The detector's
+        // face convention points back to the source. No extra 1/r falloff.
+        vec4 dose = power(ray, path.distance) * path.tr * ((b - a) * length);
+        float peak = maximum(abs(dose));
+        if (peak >= .5 / SCALE) {
+            CHECK_SUM(detector.data[5 * pitch + i / 4][i % 4], peak)
+            DEPOSIT(detector.data[i], dose)
+            DEPOSIT(detector.data[fx], dose * ray.d.x)
+            DEPOSIT(detector.data[fy], dose * ray.d.y)
+        }
+    }
+    path.distance += .5 * length;
+    path.tr *= halfStep;
+    return true;
+}
+
+void propagate(uvec4 edge, vec2 direction, vec2 aperture, mat4 flux) {
+    // No cell chord exceeds sqrt(2); below this limit neither the
+    // detector nor a second interface can receive a single fixed unit.
+    vec4 envelope = abs(flux[0]) + abs(flux[1]) + abs(flux[2]) + abs(flux[3]);
+    if (maximum(envelope) < .34 / SCALE)
+        return;
+    int ax = int(edge.x);
+    ivec2 stepXY = ivec2(mix(vec2(-1.), vec2(1.), greaterThanEqual(direction, vec2(0.))));
+    ivec2 cell = lowerCell(edge) + int(stepXY[ax] > 0) * unit(ax);
+    bool wet = (edge.y != 0u) != (stepXY[ax] > 0);
+    if (stepXY[1 - ax] < 0)
+        aperture = 1. - aperture.yx;
+    vec2 d = max(abs(direction), vec2(1.e-5));
+    vec2 span = ax == 0 ? d.x * (1. - aperture.yx) : d.x + d.y * aperture;
+    float period = d.x + d.y;
+    Strip ray = Strip(flux / (span.y - span.x), d, stepXY, wet);
+    History path = History(vec4(1.), 0.);
+    ivec2 adjacent = ivec2(stepXY.x, -stepXY.y);
+    // A strip is no wider than one projected cell. On the next diagonal
+    // at most two cells are live. Clip a blocked portion permanently;
+    // average path histories only across the surviving support.
+    for (int stepIndex = 0; stepIndex < WIDTH + HEIGHT; ++stepIndex) {
+        History other = path;
+        bool first = visit(ray, path, cell, span.x, min(period, span.y));
+        if (span.y > period) {
+            float overlap = span.y - period;
+            bool second = visit(ray, other, cell + adjacent, 0., overlap);
+            if (!first && second) {
+                span = vec2(0., overlap);
+                cell += adjacent;
+                path = other;
+            } else if (first && !second) {
+                span.y = period;
+            } else if (first && second) {
+                float f = overlap / (span.y - span.x);
+                path.tr = mix(path.tr, other.tr, f);
+                path.distance = mix(path.distance, other.distance, f);
+            } else
+                break;
+        } else if (!first)
+            break;
+        if (all(lessThan(path.tr, vec4(1.e-7))))
+            break;
+        if (span.x >= d.y) {
+            cell.x += stepXY.x;
+            span -= d.y;
+        } else {
+            cell.y += stepXY.y;
+            span += d.x;
+        }
+    }
+}
+
+// Unpolarized Fresnel, including total internal reflection. A smoothed
+// shading normal can point across a stair riser; in that case keep the
+// outgoing hemisphere of the grid face. A back-facing normal falls back
+// to the flat face; a wrong-side transmission folds at grazing.
+void bend(uvec4 edge, int fan, float tangent, vec2 aperture, mat4 flux) {
+    int ax = int(edge.x);
+    float signN = (fan & 2) == 0 ? 1. : -1.;
+    float eta = media.params.x;
+    bool fromWater = (edge.y != 0u) != (signN < 0.);
+    eta = fromWater ? 1. / eta : eta;
+    vec2 wi = vec2(tangent, sqrt(max(0., 1. - tangent * tangent)));
+    vec2 normal = normalize(unpackHalf2x16(edge.z));
+    normal.x *= signN;
+    float c = dot(wi, normal);
+    if (c <= 0.) {
+        normal = vec2(0., 1.);
+        c = wi.y;
+    }
+    vec2 mirror = wi - 2. * c * normal;
+    if (mirror.y >= 0.)
+        mirror = vec2(wi.x, -wi.y);
+    float ct2 = 1. - eta * eta * max(0., 1. - c * c);
+    float reflectance = 1.;
+    vec2 through = vec2(0.);
+    if (ct2 > 0.) {
+        float ct = sqrt(ct2);
+        through = eta * wi + (ct - eta * c) * normal;
+        through.y = abs(through.y);
+        float rs = (eta * c - ct) / (eta * c + ct);
+        float rp = (c - eta * ct) / (c + eta * ct);
+        reflectance = clamp(.5 * (rs * rs + rp * rp), 0., 1.);
+    }
+    mirror.y *= signN;
+    through.y *= signN;
+    // Independent workgroups for the two hemispheres. A long reflected
+    // path must not block the transmitted packets in the same wave.
+    bool reflected = gl_WorkGroupID.z != 0u;
+    float weight = reflected ? reflectance : 1. - reflectance;
+    vec2 outgoing = reflected ? mirror : through;
+    if (weight > 0.)
+        propagate(edge, ax == 1 ? outgoing : outgoing.yx, aperture, flux * weight);
+}
+
+void main() {
+    if (bank.count != 0u && !(media.params.x > 0.)) {
+        if (all(equal(gl_GlobalInvocationID, uvec3(0u))))
+            atomicOr(bank.invalid, 1u);
+        return;
+    }
+    int index = int(gl_WorkGroupID.y) * 64 + int(gl_LocalInvocationIndex);
+    int fan = index / (TAPS * BANDS);
+    int band = (index / TAPS) % BANDS;
+    int sampleID = index % TAPS;
+    vec4 weights = cubature[2 * sampleID], tailWeight = cubature[2 * sampleID + 1];
+    vec2 aperture = tailWeight.zw;
+    float signT = (fan & 1) == 0 ? -1. : 1.;
+    if (signT < 0.) {
+        aperture = 1. - aperture.yx;
+        weights.w = -weights.w;
+        tailWeight.x = -tailWeight.x;
+    }
+    vec2 range = domain(fan < 4, band);
+    float tangent = signT * mix(range.x, range.y, tailWeight.y);
+    for (int e = int(gl_WorkGroupID.x); e < ACTIVE; e += int(gl_NumWorkGroups.x)) {
+        int base = slot(e, fan, band);
+        mat4 flux;
+        vec4 peak = vec4(0.);
+        for (int k = 0; k < ORDERS; ++k) {
+            int i = base + k;
+            vec4 a = unpack4(incident.data[i]) * weights.x
+                   + unpack4(incident.data[i + ORDERS]) * weights.y
+                   + unpack4(incident.data[i + 2 * ORDERS]) * weights.z
+                   + unpack4(incident.data[i + 3 * ORDERS]) * weights.w
+                   + unpack4(incident.data[i + 4 * ORDERS]) * tailWeight.x;
+            flux[k] = a * abs(range.y - range.x);
+            peak = max(peak, abs(flux[k]));
+        }
+        if (any(greaterThan(peak, vec4(1.e-10))))
+            bend(bank.edge[e], fan, tangent, aperture, flux);
+    }
+}

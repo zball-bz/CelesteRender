@@ -85,6 +85,11 @@ diffuse and boundary scans, and asset-free Vulkan regression checks.
 For a GPU comparison without a game installation, follow its Windows/Linux
 quick start and run `stress.py --compare --pad 64 --guard 40` from the lab
 directory. The capture-based studies require additional local inputs.
+The optional [PS-RHRC path](experiments/emission/fixedgi/phase/README.md)
+extracts five signed phase-space moments at dielectric boundaries and
+propagates finite-width strips through reflection, refraction and occlusion.
+Run `python -B phase_check.py` in the same lab for the asset-free lens,
+slit and multi-interface tests.
 
 ## Source pins
 

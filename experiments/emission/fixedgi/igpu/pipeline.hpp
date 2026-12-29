@@ -10,7 +10,7 @@ struct Pipelines : Fixed {
     Kernels exactKernels{};
     ID optics32{}, optics16{}, reduce{}, direct32{}, direct16{}, faces{}, bounce8{}, bounce16{};
 
-    void setupFixed(const std::vector<string> &methods) {
+    void setupFixed(const std::vector<string> &methods, bool needHierarchy = false) {
         bool exact = false, full = false, low = false, eco = false;
         std::vector<string> original;
         for (const auto &m : methods) {
@@ -25,8 +25,11 @@ struct Pipelines : Fixed {
             else
                 original.push_back(m);
         }
-        // Do not create the 512-lane kernels for an iGPU-only batch.
+        // The Phase and iGPU solvers can reuse the hierarchy without
+        // creating the stock detector's 512-lane kernels.
         bool stockDisplay = !original.empty();
+        if (needHierarchy)
+            original.push_back("material");
         if (exact)
             original.push_back("packed");
         Fixed::setupFixed(original, stockDisplay);

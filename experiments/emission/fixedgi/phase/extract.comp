@@ -1,0 +1,203 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 4 * SLAB) in;
+layout(std430, binding = 2) readonly buffer Atlas { int power[]; } atlas;
+layout(std430, binding = 3) readonly buffer Media { vec4 params; uint id[]; } media;
+layout(std430, binding = 4) readonly buffer Adjoint { uvec4 data[]; } farField;
+layout(std430, binding = 5) readonly buffer Cones { vec4 data[]; } cones;
+layout(std430, binding = 6) writeonly buffer Moments { uvec2 data[]; } outputField;
+
+// One group = one side and tangent sign of one face, 16 slopes x 4
+// positions in Lite, 32 slopes x 4 otherwise. Sample before FALL
+// recycles the compact adjoint buffer.
+const int N = SLAB;
+int width() { return pc.axis == 0 ? WIDTH : HEIGHT; }
+int rows() { return pc.axis == 0 ? HEIGHT : WIDTH; }
+int cell(int u, int v) {
+    return address(pc.axis == 0 ? ivec2(u, v) : ivec2(v, u));
+}
+vec3 coeff(int i, int face) {
+    int j = (pc.order * 5 + face) * (3 * G) + i;
+    return (2. * PI * grid.world.units.y) * vec3(atlas.power[j], atlas.power[j + G], atlas.power[j + 2 * G]);
+}
+
+struct Path {
+    vec4 sum, through, face;
+    int last;
+};
+const int WALL = 2;
+int region(int i) {
+    return boundary(grid.cells[i]) ? WALL : int(media.id[i] != 0u);
+}
+vec4 enter(Path path, int tag) {
+    if (path.last == WALL && tag != WALL)
+        return path.through * path.face;
+    if (path.last >= 0 && path.last != WALL && tag != WALL && path.last != tag)
+        return vec4(0.);
+    return path.through;
+}
+vec2 towards;
+vec3 sky;
+int xFace, yFace;
+
+void stepCell(inout Path path, int i, float distance, int face) {
+    if (distance <= 0.)
+        return;
+    Material m = grid.cells[i];
+    vec4 sigma = unpack4(m.medium);
+    int k = pc.order;
+    vec4 mu = sigma.rgbg + poles(k);
+    vec4 tr = exp(-distance * mu);
+    int tag = region(i);
+    path.through = enter(path, tag);
+    float unit = 1. / grid.world.units.x;
+    float coat = tail(m.emission) * (k < 2 ? 0. : k == 2 ? 1.12554 : -.91489) * unit;
+    if (tag == WALL) {
+        path.face = sqrt(min(vec4(1.), sigma.w * exp(sigma.rgbg)));
+        if (path.last != WALL) {
+            vec3 radiance = spectrum(m.emission) * (grid.world.boundary[k] * unit) + coeff(i, face);
+            path.sum += path.through * vec4(radiance, coat);
+            path.through *= path.face;
+        }
+    } else {
+        vec3 body = (spectrum(m.emission) + tail(m.response) * sky) * grid.world.diffuse[k] * grid.world.rates[k]
+                  + spectrum(m.body) * grid.world.volume[k];
+        vec3 lobes = coeff(i, 0) + abs(towards.x) * coeff(i, xFace) + abs(towards.y) * coeff(i, yFace);
+        path.sum += path.through * vec4(body * unit + lobes, coat) * ((1. - tr) / mu);
+    }
+    path.through *= tr;
+    path.last = tag;
+}
+
+// The compact adjoint stores an angular tent integral, not a point
+// radiance. Divide by its measure, keeping the four signed poles separate.
+vec4 farSample(int u, int v, int a, int signU) {
+    if (v < 0 || v >= rows())
+        return vec4(0.);
+    int b = (u + (pc.phase & (N - 1))) / N - int(signU > 0);
+    int start = signU > 0 ? v - a : v;
+    start = (start + rows() + 1) % (rows() + 1);
+    int i = (b * (2 * N + 1) + a + N) * (rows() + 1) + start;
+    uvec4 pair = farField.data[i];
+    vec4 density = unpack4(signU > 0 ? pair.xy : pair.zw);
+    if (pc.order < 2)
+        density.w = 0.;
+    return density / cones.data[4 * N + a].x;
+}
+vec4 segment(Path path, int u, int v, int signU, int a, int b, float f) {
+    if (v < 0 || v >= rows())
+        return vec4(0.);
+    int i = cell(u - int(signU < 0), v);
+    return enter(path, region(i)) * mix(farSample(u, v, a, signU), farSample(u, v, b, signU), f);
+}
+
+// v(t) is affine throughout one bin. d <= N and delta t = 1/N,
+// so at most two intercepts are touched. Integrate each in projected p.
+vec4 handoff(Path path, bool normal, int u, float v, float d, int major, int minor, int bin) {
+    float span = float(minor) * d / float(N);
+    float lo = v - .5 * span;
+    int left = int(floor(lo + float(minor) * 1.e-5));
+    int right = int(floor(v + .5 * span - float(minor) * 1.e-5));
+    int a = bin * major * minor, b = (bin + 1) * major * minor;
+    if (left == right)
+        return segment(path, u, int(floor(v)), major, a, b, .5);
+    float cut = clamp((float(max(left, right)) - lo) / span, 0., 1.);
+    vec2 ends = momentum(normal, vec2(bin, bin + 1) / float(N));
+    float p = momentum(normal, vec2((float(bin) + cut) / float(N))).x;
+    float f = clamp((p - ends.x) / (ends.y - ends.x), 0., 1.);
+    return f * segment(path, u, left, major, a, b, .5 * f)
+         + (1. - f) * segment(path, u, right, major, a, b, .5 * (1. + f));
+}
+
+vec4 gather(uvec4 edge, bool normal, int fan, int bin, int part) {
+    // side 0 faces the lower-coordinate cell. Trace opposite the
+    // propagation direction; the fan's low bit is the *forward* sign.
+    int tangent = 1 - 2 * (fan & 1), side = (fan & 2) - 1;
+    int major = normal ? side : tangent;
+    int minor = normal ? tangent : side;
+    float t = (float(bin) + .5) / float(N);
+    float m = float(minor) * t;
+    float chord = sqrt(1. + t * t);
+    towards = (pc.axis == 0 ? vec2(major, m) : vec2(m, major)) / chord;
+    xFace = 1 + int(towards.x > 0.);
+    yFace = 3 + int(towards.y > 0.);
+    vec4 sun = grid.world.direction;
+    float peak = sun.w * pow(max(0., dot(towards, sun.xy)), sun.z);
+    sky = grid.world.dome.rgb + towards.y * grid.world.gradient.rgb + peak * grid.world.lobe.rgb;
+    int ax = int(edge.x);
+    ivec2 plane = lowerCell(edge) + unit(ax);
+    // Break exact corner ties consistently for mirrored directions.
+    float x = (float(part) + .5) / 4. + float(tangent) / 4096.;
+    int u = plane[pc.axis];
+    float v = float(plane[1 - pc.axis]);
+    float d = 0.;
+    Path path = Path(vec4(0.), vec4(1.), vec4(1.), -1);
+    int axialFace = pc.axis == 0 ? xFace : yFace;
+    int crossFace = pc.axis == 0 ? yFace : xFace;
+    if (normal)
+        v += x;
+    else {
+        d = major > 0 ? 1. - x : x;
+        stepCell(path, address(plane - int(side < 0) * unit(ax)), d * chord, crossFace);
+        v += d * m;
+        u += int(major > 0);
+    }
+    for (int j = 0; j <= N; ++j) {
+        if ((major > 0 ? u >= width() : u <= 0) || v < 0. || v >= float(rows()) ||
+            all(lessThan(path.through, vec4(1.e-7))))
+            break;
+        if (d > 0. && ((u + pc.phase) & (N - 1)) == 0)
+            return path.sum + handoff(path, normal, u, v, d, major, minor, bin);
+        int i = u - int(major < 0);
+        int a = int(floor(v)), b = int(floor(v + m));
+        float split = a == b ? 1. : clamp((float(a + int(minor > 0)) - v) / m, 0., 1.);
+        stepCell(path, cell(i, a), chord * split, axialFace);
+        if (a != b) {
+            if (b < 0 || b >= rows())
+                break;
+            stepCell(path, cell(i, b), chord * (1. - split), crossFace);
+        }
+        u += major;
+        v += m;
+        d += 1.;
+    }
+    return path.sum;
+}
+
+shared vec4 samples[4 * N];
+
+void main() {
+    int lane = int(gl_LocalInvocationIndex);
+    int bin = lane % N, part = lane / N;
+    int fan = int(gl_WorkGroupID.y);
+    for (int e = int(gl_WorkGroupID.x); e < ACTIVE; e += int(gl_NumWorkGroups.x)) {
+        uvec4 edge = bank.edge[e];
+        bool normal = int(edge.x) == pc.axis;
+        samples[lane] = gather(edge, normal, fan, bin, part);
+        barrier();
+        // Integrate the five basis functions over each rectangular
+        // sample, including the second moment *inside* each p interval.
+        if (lane < TERMS * BANDS) {
+            int band = lane / TERMS, term = lane % TERMS;
+            vec2 range = domain(normal, band);
+            vec4 sum = vec4(0.);
+            const int stride = N / 16;
+            for (int j = stride * knot(normal, band); j < stride * knot(normal, band + 1); ++j) {
+                vec2 bounds = momentum(normal, vec2(j, j + 1) / float(N));
+                vec2 z = 2. * (bounds - range.x) / (range.y - range.x) - 1.;
+                float dp = z.y - z.x;
+                float mid = .5 * (z.x + z.y);
+                float h2 = .5 * (3. * mid * mid + .25 * dp * dp - 1.);
+                for (int q = 0; q < 4; ++q) {
+                    float x = (float(q) + .5) * .5 - 1.;
+                    float w = term == 0 ? 1. : term == 1 ? mid : term == 2 ? h2 : term == 3 ? x : x * mid;
+                    sum += samples[q * N + j] * (dp * .125 * w);
+                }
+            }
+            int base = slot(e, fan + (normal ? 0 : 4), band);
+            int at = base + term * ORDERS + pc.order;
+            outputField.data[at] = checkedHalf(sum);
+        }
+        barrier();
+    }
+}

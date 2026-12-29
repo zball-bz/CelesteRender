@@ -4,11 +4,13 @@
 #include "fixed.hpp"
 #include "igpu/pipeline.hpp"
 #include "beam/pipeline.hpp"
+#include "phase/pipeline.hpp"
 #include "hdr/composite.hpp"
 #include <thread>
 
 struct Lab : CameraPipelines {
     using CameraPipelines::CameraPipelines;
+    ID motionPack{};
 
     void solve(const string &m, bool timing) {
         if (timing)
@@ -69,45 +71,35 @@ struct Lab : CameraPipelines {
         out.flush();
     }
     void save(const string &method, const fs::path &file, bool compact) {
+        const bool opticalView = compact && model == 2;
+        if (opticalView && !motionPack)
+            motionPack = kernel("motion-pack", {R, W}, 4);
         solve(method, false);
-        U bytes = (2 * P + 11 * pitch()) * 16;
+        U bytes = (2 * P + (compact ? 0 : 11 * pitch())) * 16;
         pass("Read", [&] {
             CR(api.CopyBuffer(c, field.resource, 0, readback.resource, 0, bytes));
-            if (isBeam(method))
+            // Mapped staging memory is not necessarily CPU-cached. Gather
+            // the five motion channels on the device after the timed solve.
+            if (opticalView) {
+                U extra = 5 * pitch() * sizeof(float);
+                dispatch(motionPack, {field, ping[0]}, pitch(), ceildiv(pitch(), 128));
+                CR(api.CopyBuffer(c, ping[0].resource, 0, readback.resource, bytes, extra));
+                bytes += extra;
+            }
+            if (isOptical(method))
                 CR(api.CopyBuffer(c, edgeBank.resource, 0, edgeCount.resource, 0, edgeCount.bytes));
             if (display.resource)
                 CR(api.CopyBuffer(c, display.resource, 0, displayRead.resource, 0, display.bytes));
         });
         finish();
-        if (isBeam(method))
-            checkEdges();
+        if (isOptical(method))
+            checkEdges(isPhase(method) ? PhaseLimit : EdgeLimit);
         if (display.resource)
             saveDisplay(file.string() + ".hdr");
         const void *raw = nullptr;
         CR(api.MapReadback(c, readback.resource, &raw));
         std::ofstream stream(file, std::ios::binary);
-        if (!compact)
-            stream.write(static_cast<const char *>(raw), bytes);
-        else {
-            stream.write(static_cast<const char *>(raw), 8 * P * sizeof(float));
-            if (model == 2) {
-                auto a = static_cast<const float *>(raw) + 8 * P;
-                std::vector<float> flux(5 * pitch());
-                for (U j = 0; j < 2; j++)
-                    for (U i = 0; i < pitch(); i++) {
-                        const float *D = a + 4 * ((4 - j) * pitch() + i);
-                        const float *B = a + 4 * ((9 - j) * pitch() + i);
-                        flux[j * pitch() + i] =
-                            .21f * (D[0] + B[0]) + .72f * (D[1] + B[1]) + .07f * (D[2] + B[2]);
-                    }
-                for (U i = 0; i < pitch(); i++) {
-                    flux[2 * pitch() + i] = a[4 * i + 3] + a[4 * (5 * pitch() + i) + 3];
-                    flux[3 * pitch() + i] = a[4 * (10 * pitch() + i)];
-                    flux[4 * pitch() + i] = a[4 * (10 * pitch() + i) + 1];
-                }
-                stream.write(reinterpret_cast<const char *>(flux.data()), flux.size() * 4);
-            }
-        }
+        stream.write(static_cast<const char *>(raw), bytes);
         stream.close();
         CR(api.UnmapReadback(c, readback.resource));
         if (!stream)

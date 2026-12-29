@@ -119,19 +119,25 @@ class Compare(Replay):
     def __init__(self, records, metrics, rgb, light):
         super().__init__(records)
         self.rgb, self.light = rgb, light
+        phase = "phase" in metrics["gpu_ms"]
+        profiles = ("phase", "beam") if phase else ("beam", "beam-live")
+        captions = ("PS-RHRC  ·  成片", "原 Beam  ·  对照") if phase else ("四分量 · 成片", "两分量 · 性能档")
         self.plate = Image.new("RGB", TARGET, "#0b1420")
         d = ImageDraw.Draw(self.plate)
         label(d, (30, 36), "对照  /  网格法线", 29, GRAY, True)
-        label(d, (990, 36), "光束输运  /  实录水面法线", 29, MINT, True)
+        solver = "PS-RHRC" if phase else "光束输运"
+        label(d, (990, 36), f"{solver}  /  实录水面法线", 29, MINT, True)
         label(d, (30, 644), "受光变化  ·  实录法线减去对照", 24, INK, True)
-        label(d, (666, 644), "界面反射与折射  ·  窄光束强度", 24, INK, True)
+        measured = "界面反射与折射  ·  实际受光" if phase else "界面反射与折射  ·  窄光束强度"
+        label(d, (666, 644), measured, 24, INK, True)
         label(d, (1310, 644), "Vulkan  /  GPU 耗时", 24, INK, True)
         label(d, (1890, 644), metrics["gpu"], 20, GRAY, right=True)
         label(d, (30, 1052), "增强", 20, GOLD)
         label(d, (100, 1052), "减弱", 20, "#64b6ff")
         label(d, (185, 1052), "固定色标  |ΔY| ≥ 0.20 饱和", 19, GRAY)
-        label(d, (1310, 1052), "每帧中位数 · 不含传输、合成、编码与 Present", 19, GRAY)
-        self.times = np.array([[r[p] for p in ("beam", "beam-live")] for r in records])
+        timing = "每帧中位数 · 含 HDR，不含传输、编码与 Present" if phase else "每帧中位数 · 不含传输、合成、编码与 Present"
+        label(d, (1310, 1052), timing, 19, GRAY)
+        self.times = np.array([[r[p] for p in profiles] for r in records])
         self.top = max(25.0, np.ceil(np.max(self.times) / 5) * 5)
         self.xs = np.linspace(1312, 1855, len(records)).round().astype(int)
         self.ys = (963 - self.times * 190 / self.top).round().astype(int)
@@ -146,10 +152,10 @@ class Compare(Replay):
                 GRAY,
                 right=True,
             )
-        for j, name in enumerate(("beam", "beam-live")):
+        for j, name in enumerate(profiles):
             x = 1310 + j * 293
             color = (MINT, GOLD)[j]
-            label(d, (x, 690), ("四分量 · 成片", "两分量 · 性能档")[j], 19, color)
+            label(d, (x, 690), captions[j], 19, color)
             d.line(list(zip(self.xs.tolist(), self.ys[:, j].tolist())), color, 2)
             p95 = metrics["gpu_ms"][name]["full"]["p95"]
             label(d, (x, 1005), f"P95   {p95:.2f} ms", 20, color)

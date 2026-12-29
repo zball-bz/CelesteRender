@@ -78,11 +78,20 @@ uint link(ivec2 p, int ax, uint a) {
     }
     if (pc.mode == 1)
         normal = vec2(0., 1.);
+#ifdef PHASE
+    bank.edges[slot - 1u] = uvec4(ax, a != 0u, packHalf2x16(normal), uint(p.x) | (uint(p.y) << 16u));
+#else
     bank.edges[slot - 1u] = uvec4(ax, a != 0u, packHalf2x16(normal), mesh);
+#endif
     return slot | (mesh ? 0u : STRAIGHT);
 }
 void main() {
     int i = int(gl_GlobalInvocationID.x);
+#ifdef PHASE
+    if (i == 0)
+        bank.invalid = uint(water.params.x < 0. || water.params.x > 1. || isnan(water.params.x) ||
+                            (water.params.x != 0. && any(notEqual(grid.world.key, vec4(0.)))));
+#else
     if (i == 0) {
         // An absent InterfaceField is all zero. The momentum lattice and
         // two-pole compression are calibrated for specific input contracts.
@@ -92,9 +101,17 @@ void main() {
     }
     if (i < 128)
         sky(i);
+#endif
     if (i >= CELLS)
         return;
     ivec2 p = ivec2(i % WIDTH, i / WIDTH);
     uint label = wet(address(p));
+#ifdef PHASE
+    // Keep both links, medium, and interior/exterior flag in one fetch on
+    // the hottest grid walk. Flat faces use the same path as tilted ones.
+    uint left = link(p, 0, label) & SLOT, up = link(p, 1, label) & SLOT;
+    layoutMap.tag[i] = uvec4(grid.cells[address(p)].medium, left | (up << 16u), label);
+#else
     layoutMap.tag[i] = uvec4(label == 0u ? 9u : 16u, link(p, 0, label), link(p, 1, label), 0u);
+#endif
 }

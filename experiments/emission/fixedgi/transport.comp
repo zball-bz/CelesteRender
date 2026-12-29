@@ -7,6 +7,9 @@ layout(local_size_x = 128) in;
 layout(push_constant) uniform Config {
     int axis, n, phase, order;
     int pad, guard;
+#ifdef STAGGER
+    int parity;
+#endif
 }
 pc;
 #ifdef FALL
@@ -143,6 +146,23 @@ int cell(int u, int v) {
 bool solid(int i) {
     return i < 0 || boundary(grid.cells[max(0, i)]);
 }
+#ifdef PHASE
+// A dielectric is a boundary condition, not a partially transparent lamp.
+// Only the separate phase-space solve can send energy across this cut.
+#ifdef LEAF
+layout(std430, binding = 3) readonly buffer Regions {
+#else
+layout(std430, binding = 5) readonly buffer Regions {
+#endif
+    vec4 params;
+    uint id[];
+} regions;
+bool crossing(int a, int b) {
+    if (solid(a) || solid(b))
+        return false;
+    return (regions.id[a] == 0u) != (regions.id[b] == 0u);
+}
+#endif
 float halfChord(int a) {
     return .5 * (a == 0 ? CHORD_A : CHORD_D);
 }
@@ -336,7 +356,33 @@ void main() {
     int endRow = wrap(v + a);
     int c = cell(b, v), d = cell(b, endRow);
     float h = halfChord(a);
-    Interval ray = join(piece(c, cell(b - 1, v), d, a, h), piece(d, c, cell(b + 1, endRow), a, h), h, h);
+    int l = cell(b - 1, v), r = cell(b + 1, endRow);
+    Interval first = piece(c, l, d, a, h), second = piece(d, c, r, a, h);
+    Interval ray = join(first, second, h, h);
+#ifdef PHASE
+    bool before = crossing(l, c), between = crossing(c, d), after = crossing(d, r);
+    if (between) {
+        ray.e = Beam(second.e.f, first.e.b, second.e.sf, first.e.sb);
+        ray.pulse = directedBand() ? (along() ? first.pulse : second.pulse)
+                                   : vec2(second.pulse.x, first.pulse.y);
+    }
+    if (before) {
+        ray.e.b = ray.e.sb = vec3(0.);
+        if (!directedBand())
+            ray.pulse.y = 0.;
+        else if (along())
+            ray.pulse = vec2(0.);
+    }
+    if (after) {
+        ray.e.f = ray.e.sf = vec3(0.);
+        if (!directedBand())
+            ray.pulse.x = 0.;
+        else if (!along())
+            ray.pulse = vec2(0.);
+    }
+    if (before || between || after)
+        ray.t = vec3(0.);
+#endif
 #else
     int j = a >> 1;
     Interval ray = merge(b, v, a, j);
@@ -422,7 +468,9 @@ mat4 crossFlux(vec4 w, int i, vec3 iso, vec3 sky) {
            outerProduct(cones.data[i + 4 * 6144], collimated * grid.world.lobe);
 }
 #endif
-#ifdef TERMINAL
+#ifdef STAGGER
+#include "stagger.glsl"
+#elif defined(TERMINAL)
 // Complete the hierarchy by scanning parallel rays across ALL root slabs.
 // This limits angular refinement, not propagation distance. The prefix and
 // suffix include both neighbours even at a coarse world-aligned boundary.
@@ -625,6 +673,18 @@ void main() {
         int x = wrap(v + a), y = wrap(v - a);
         Interval next = piece(cell(u, x), c, cell(u + 1, x), a, h);
         Interval prev = piece(cell(u, y), cell(u - 1, y), c, a, h);
+#ifdef PHASE
+        // RECEIVE reconstructs these half chords, bypassing the stored leaf.
+        // Apply precisely the same cut on the detector side of the interval.
+        if (crossing(c, cell(u, x)))
+            next = blockRay();
+        else if (crossing(cell(u, x), cell(u + 1, x)))
+            next.t = vec3(0.);
+        if (crossing(c, cell(u, y)))
+            prev = blockRay();
+        else if (crossing(cell(u, y), cell(u - 1, y)))
+            prev.t = vec3(0.);
+#endif
         vec4 k = cone(1, a);
         int kp = director(1, a, true), km = director(1, a, false);
         Source self = source(c, a, material, c, c);

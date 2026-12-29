@@ -3,8 +3,8 @@
 
 // This is a display pass, not a second light solve. Read the unmodified
 // detector and angular field on the same device before either is read back.
-struct CameraPipelines : BeamPipelines {
-    using BeamPipelines::BeamPipelines;
+struct CameraPipelines : PhasePipelines {
+    using PhasePipelines::PhasePipelines;
 
     struct DisplayParams {
         U guard;
@@ -18,8 +18,8 @@ struct CameraPipelines : BeamPipelines {
         if (!std::isfinite(focus) || focus < 0 || focus > 2.5f)
             throw std::runtime_error("HDR focus must be in [0, 2.5]");
         for (const auto &method : methods)
-            if (!isBeam(method))
-                throw std::runtime_error("HDR display requires a Beam optical field");
+            if (!isOptical(method))
+                throw std::runtime_error("HDR display requires a Beam or Phase optical field");
         strength = focus;
         camera = buffer(48 * P);
         lighting = buffer(48 * P);

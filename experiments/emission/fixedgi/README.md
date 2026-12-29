@@ -57,6 +57,8 @@ for _, _, view, fields, ticks in run([f], repeats=5):
 
 6A 的新实验见 [动态水面光束输运](beam/README.md)。`beam`、`beam-flat` 和 `beam-live` 使用同一份逐帧的水体网格和材质；反射和折射重新进入场景，不再调用原有的水下投影。默认求解器不变。6A 回放统一去掉原版水体的装饰性斜光网格。用 `render.py` 回放以上三档时默认走 [Vulkan 线性 HDR 合成](hdr/README.md)，加 `--compose classic` 可重现旧显示结果。
 
+[PS-RHRC 相空间输运](phase/README.md) 在 R-HRC 下行时采集界面光场，将五个有符号矩转成有限宽度的反射、折射光束。用 `python -B phase_check.py` 验证合成透镜、遮挡和返回光；有本地 6A 捕获时可用 `python -B render.py 6A clip-under 58 --method phase --guard 40`。Phase 默认不启用额外的 HDR 聚光。
+
 本机需有 `build/sky-hrc`、`build/ridge-light`、`build/water-6a`、FlatLight/Core 捕获、SciPy、Pillow。完整对照需上一轮控制组的可执行文件与数据；视频另需 FFmpeg 和 ffprobe。
 
 ```powershell

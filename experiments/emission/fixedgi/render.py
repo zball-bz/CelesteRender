@@ -6,15 +6,15 @@ from pathlib import Path
 
 from PIL import Image
 
-from gi_runtime import DEFAULT_FOCUS, run_hdr
+from gi_runtime import OPTICAL_METHODS, default_focus, run_hdr
 from lab import OUT, cap, frame, run
 
 FAMILIES = {"1A": 0, "4A": 1, "5A": 0, "6A": 2, "8A": 0}
-PROFILES = ("material", "packed", "balanced", "quality", "economy", "beam", "beam-flat", "beam-live")
+PROFILES = ("material", "packed", "balanced", "quality", "economy", *OPTICAL_METHODS)
 
 
 def replay_material(
-    model, source, numbers, profile="material", guard=64, *, compose="auto", focus=DEFAULT_FOCUS
+    model, source, numbers, profile="material", guard=64, *, compose="auto", focus=None
 ):
     if not re.fullmatch("[a-z0-9-]+", source) or profile not in PROFILES:
         raise ValueError("Bad capture or material profile")
@@ -22,9 +22,10 @@ def replay_material(
         raise ValueError("Beam replay requires a 6A capture")
     if compose not in ("auto", "classic", "hdr"):
         raise ValueError("Unknown camera mode")
-    hdr = compose == "hdr" or (compose == "auto" and profile.startswith("beam"))
-    if hdr and not profile.startswith("beam"):
-        raise ValueError("The HDR camera requires a Beam profile")
+    camera = model == 2 and profile in OPTICAL_METHODS
+    hdr = compose == "hdr" or (compose == "auto" and camera)
+    if hdr and not camera:
+        raise ValueError("The HDR camera requires a 6A capture and a Beam or Phase profile")
     if guard not in (40, 64) or any(n < 0 for n in numbers):
         raise ValueError("Bad guard or frame")
     for start in range(0, len(numbers), 24):
@@ -47,10 +48,12 @@ if __name__ == "__main__":
     parser.add_argument("--method", choices=PROFILES, default="material")
     parser.add_argument("--compose", choices=("auto", "hdr", "classic"), default="auto")
     parser.add_argument(
-        "--focus", type=float, default=DEFAULT_FOCUS, help="HDR redistribution strength, 0..2.5"
+        "--focus", type=float, help="HDR redistribution strength, 0..2.5 (Phase: 0, Beam: 1.5)"
     )
     parser.add_argument("--out", type=Path, default=OUT / "replay")
     args = parser.parse_args()
+    if args.focus is None:
+        args.focus = default_focus([args.method])
     if args.count < 1:
         parser.error("count must be positive")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -64,7 +67,7 @@ if __name__ == "__main__":
         compose=args.compose,
         focus=args.focus,
     ):
-        hdr = args.method.startswith("beam") and args.compose != "classic"
+        hdr = args.chapter == "6A" and args.method in OPTICAL_METHODS and args.compose != "classic"
         suffix = f"-hdr{args.focus:g}" if hdr else ""
         target = args.out / f"{sample.name}-{args.method}-g{args.guard}{suffix}.png"
         Image.fromarray(image).save(target)

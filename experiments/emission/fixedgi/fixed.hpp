@@ -1,3 +1,5 @@
+#include <functional>
+
 // Fixed secondary grid: pad is the available geometry; guard is the domain
 // of the incident and diffuse fields. No pass count depends on a scene flag.
 struct Fixed : Profile {
@@ -14,6 +16,8 @@ struct Fixed : Profile {
         ID leaf, rise, terminal, narrow, expand, fall, receive;
         ID tileX{};
         bool nativeAtlas{};
+        ID stagger{};
+        int tapSpan = 16;
     };
     Kernels baseline{}, packed{};
     Buf directions{}, hits{}, basis{}, coeff{}, sources{}, grid{}, cones{};
@@ -126,7 +130,9 @@ struct Fixed : Profile {
         });
         mark("cones");
     }
-    void transport(const Kernels &kerns, int threshold, const std::array<int, 4> &levelsByOrder) {
+    using InterfaceTap = std::function<void(int axis, int order, int phase, Buf adjoint)>;
+    void transport(const Kernels &kerns, int threshold, const std::array<int, 4> &levelsByOrder,
+                   const InterfaceTap &tap = {}) {
         for (int axis = 0; axis < 2; axis++)
             for (int order = 0; order < 4; order++) {
                 // The first order produces transmission for every later order.
@@ -140,7 +146,10 @@ struct Fixed : Profile {
                 int p[] = {axis, 1, leafPhase, order, pad, guard};
                 auto groups = [&]() { return ceildiv(records(size, rows, 511, p[1]), 128); };
                 pass("Fixed.Hierarchy", [&] {
-                    dispatch(tiled ? kerns.tileX : kerns.leaf, {grid, levels[0], sources}, p, groups());
+                    if (tap)
+                        dispatch(kerns.leaf, {grid, levels[0], sources, interfaces}, p, groups());
+                    else
+                        dispatch(tiled ? kerns.tileX : kerns.leaf, {grid, levels[0], sources}, p, groups());
                     p[2] = phase;
                     for (int k = 1; k <= level; k++) {
                         p[1] = 1 << k;
@@ -149,15 +158,29 @@ struct Fixed : Profile {
                     dispatch(kerns.terminal,
                              {levels[level], ping[(level + 1) & 1], ping[level & 1], cones, grid}, p,
                              ceildiv((2 * p[1] + 1) * (rows + 1), 128));
+                    if (kerns.stagger) {
+                        for (int pass = 0; pass < 2; ++pass) {
+                            int pc[] = {axis, p[1], phase, order, pad, guard, pass};
+                            dispatch(kerns.stagger,
+                                     {levels[level], ping[(level + 1) & 1], ping[level & 1], cones, grid},
+                                     pc, ceildiv(2 * p[1] * (rows + 1), 128));
+                        }
+                    }
                     for (int k = level - 1; k >= 0; k--) {
                         p[1] = 1 << k;
                         ID down = p[1] >= threshold       ? kerns.narrow
                                   : p[1] * 2 == threshold ? kerns.expand
                                                           : kerns.fall;
                         dispatch(down, {levels[k], ping[(k + 1) & 1], ping[k & 1], cones, grid}, p, groups());
+                        if (tap && p[1] == kerns.tapSpan)
+                            tap(axis, order, phase, ping[k & 1]);
                     }
                     p[2] = leafPhase;
-                    dispatch(kerns.receive, {grid, ping[0], field, cones, sources}, p, ceildiv(pitch(), 128));
+                    if (tap)
+                        dispatch(kerns.receive, {grid, ping[0], field, cones, sources, interfaces}, p,
+                                 ceildiv(pitch(), 128));
+                    else
+                        dispatch(kerns.receive, {grid, ping[0], field, cones, sources}, p, ceildiv(pitch(), 128));
                 });
             }
         mark("direct");

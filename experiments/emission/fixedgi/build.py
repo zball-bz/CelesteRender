@@ -78,7 +78,7 @@ def material():
     projection().tofile(K / "spectrum.dat")
     for part in ["fit", "scale", "splat"]:
         shader("import-" + part, read(HERE / "import.comp"), [part.upper() + "=1"])
-    for part in ["catalog", "angular", "footprint"]:
+    for part in ["catalog", "angular", "footprint", "motion-pack"]:
         shader(part, read(HERE / (part + ".comp")))
 
 
@@ -145,6 +145,31 @@ def beam():
         shader("beam-" + part, source, ["DEPTH=9"] if part == "sweep" else [])
 
 
+def phase():
+    from phase.basis import constants
+
+    folder = HERE / "phase"
+    common = read(folder / "common.glsl")
+    layout = read(HERE / "beam/layout.comp")
+    layout = layout.replace('#include "common.glsl"', read(HERE / "beam/common.glsl"))
+    shader("phase-layout", layout, ["PHASE=1"])
+    for part in ("leaf", "receive"):
+        shader("phase-" + part, read(HERE / "transport.comp"), [part.upper() + "=1", "PHASE=1"])
+    root = read(HERE / "transport.comp").replace('#include "stagger.glsl"', read(folder / "stagger.glsl"))
+    shader("phase-stagger", root, ["FALL=1", "NARROW=1", "STAGGER=1"])
+    for part in ("extract", "resolve", "transport"):
+        src = read(folder / (part + ".comp")).replace('#include "common.glsl"', common)
+        if part == "transport":
+            for name, taps in (("lite", 8), ("normal", 16), ("fine", 32)):
+                shader("phase-" + name, src.replace('#include "cubature.glsl"', constants(taps)))
+        elif part == "extract":
+            for span in (16, 32):
+                shader(f"phase-extract{span}", src, [f"SLAB={span}"])
+        else:
+            shader("phase-" + part, src)
+            shader("phase-repack", src, ["REPACK=1"])
+
+
 def hdr():
     folder = HERE / "hdr"
     common = read(folder / "common.glsl")
@@ -166,6 +191,7 @@ if __name__ == "__main__":
         "interface",
         "igpu",
         "beam",
+        "phase",
         "hdr",
     ]:
         if task == "host":
@@ -182,6 +208,8 @@ if __name__ == "__main__":
             igpu()
         elif task == "beam":
             beam()
+        elif task == "phase":
+            phase()
         elif task == "hdr":
             hdr()
         elif task in ("classify", "line", "receiver", "interface"):

@@ -20,6 +20,14 @@ P = W * H
 MAX = 96
 G = (W + 2 * MAX) * (H + 2 * MAX)
 DEFAULT_FOCUS = 1.5
+PHASE_METHODS = ("phase", "phase-flat", "phase-lite", "phase-fine")
+OPTICAL_METHODS = ("beam", "beam-flat", "beam-live", *PHASE_METHODS)
+
+
+def default_focus(methods):
+    # Phase caustics are measured in transport. Keep comparisons on one
+    # unenhanced camera while preserving the Beam-only display default.
+    return 0.0 if any(m in PHASE_METHODS for m in methods) else DEFAULT_FOCUS
 
 
 def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=False, pace_60=False):
@@ -44,14 +52,16 @@ class CameraOutput:
         return cls(data[..., :3], data.view("u1")[..., 12:15], data[..., 4:7], data[..., 7])
 
 
-def run_hdr(frames, methods=("beam",), repeats=0, *, focus=DEFAULT_FOCUS, show_device=False):
+def run_hdr(frames, methods=("beam",), repeats=0, *, focus=None, show_device=False):
     """Compact transport replay plus a CameraOutput from the same GPU submission."""
+    if focus is None:
+        focus = default_focus(methods)
     if not 0 <= focus <= 2.5:
         raise ValueError("HDR focus must be in [0, 2.5]")
     if not all(hasattr(f, "write_camera") for f in frames):
         raise ValueError("HDR needs camera layers")
-    if not all(m in ("beam", "beam-flat", "beam-live") for m in methods):
-        raise ValueError("HDR needs a Beam optical field")
+    if not all(m in OPTICAL_METHODS for m in methods):
+        raise ValueError("HDR needs a Beam or Phase optical field")
     yield from _batch(frames, methods, repeats, True, show_device, False, float(focus))
 
 

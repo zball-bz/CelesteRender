@@ -1,0 +1,50 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 128) in;
+
+#ifdef REPACK
+layout(std430, binding = 2) buffer Next { ivec4 data[]; } arrivals;
+layout(std430, binding = 3) writeonly buffer Moments { uvec2 data[]; } incident;
+
+void main() {
+    int part = int(gl_WorkGroupID.y) * 128 + int(gl_LocalInvocationIndex);
+    int fan = part / (BANDS * TERMS * ORDERS);
+    int band = (part / (TERMS * ORDERS)) % BANDS;
+    vec2 range = domain(fan < 4, band);
+    for (int e = int(gl_WorkGroupID.x); e < ACTIVE; e += int(gl_NumWorkGroups.x)) {
+        int i = e * (FANS * BANDS * TERMS * ORDERS) + part;
+        // The first fan is already packed by the tap; only clear its
+        // destination, which was still in use by the adjoint at that time.
+        if (pc.bounce != 0) {
+            vec4 value = vec4(arrivals.data[i]) / (SCALE * abs(range.y - range.x));
+            incident.data[i] = checkedHalf(value);
+        }
+        arrivals.data[i] = ivec4(0);
+        if (part % (TERMS * ORDERS) == 0)
+            arrivals.data[boundSlot(i)] = ivec4(0);
+    }
+}
+#else
+layout(std430, binding = 2) readonly buffer Detector { ivec4 data[]; } detector;
+layout(std430, binding = 3) buffer Fields { vec4 data[]; } field;
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    int pitch = (320 + 2 * pc.guard) * (180 + 2 * pc.guard);
+    if (i >= pitch)
+        return;
+    float scale = grid.world.units.x / SCALE;
+    int base = 2 * P + i;
+    for (int j = 0; j < 5; ++j) {
+        int dest = base + j * pitch;
+        vec4 dose = vec4(detector.data[j * pitch + i]) * (scale * (j == 0 ? .5 / PI : .5));
+        field.data[dest] = max(vec4(0.), field.data[dest] + dose);
+        if (j == 0) {
+            // A subset of J, not additional light. Both display channels
+            // agree so legacy difference-based caustic gain is exactly zero.
+            float part = dot(max(vec3(0.), dose.rgb), vec3(.21, .72, .07));
+            field.data[base + 10 * pitch] = vec4(part, part, 0., 0.);
+        }
+    }
+}
+#endif

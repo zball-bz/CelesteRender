@@ -9,6 +9,7 @@ struct Profile : Device {
     Buf scene = buffer(SceneBytes), taps = buffer(4096 * 48), field = buffer(FieldBytes);
     Buf readback = buffer(CaptureBytes, CR_BUFFER_READBACK);
     Buf levels[8]{}, ping[2]{};
+    U rootScratchBytes = 0;
     int pad = 64, guard = 64, model = 0, origin[2]{};
     U count = 0;
     U w() const { return 320 + 2 * guard; }
@@ -23,7 +24,8 @@ struct Profile : Device {
         for (int i = 0; i < 8; i++) {
             int n = 1 << i;
             U size = std::max(records(512, 372, 511, n), records(372, 512, 511, n));
-            levels[i] = buffer((size * 9 + 3) / 4 * 16);
+            U bytes = (size * 9 + 3) / 4 * 16;
+            levels[i] = buffer(i == 7 ? std::max(bytes, rootScratchBytes) : bytes);
             need[i & 1] = std::max(need[i & 1], size * (i < 3 ? 64u : 16u));
         }
         ping[0] = buffer(need[0]);

@@ -18,25 +18,31 @@ struct BeamPipelines : Pipelines {
         return method == "beam" || method == "beam-flat" || method == "beam-live";
     }
 
-    void setupFixed(const std::vector<string> &methods) {
+    void setupEdges() {
+        if (edgeBank.resource)
+            return;
+        edgeBank = buffer((1 + 128 + EdgeLimit) * 16);
+        edgeCount = buffer(2 * sizeof(U), CR_BUFFER_READBACK);
+        map = buffer(G * 16);
+        if (!tiled.classify)
+            tiled = makeDetector(true);
+    }
+
+    void setupFixed(const std::vector<string> &methods, bool needHierarchy = false) {
         std::vector<string> other;
         for (const auto &s : methods)
             if (!isBeam(s))
                 other.push_back(s);
-        Pipelines::setupFixed(other);
+        Pipelines::setupFixed(other, needHierarchy);
         if (other.size() == methods.size())
             return;
         if (api.caps.maxSharedBytes < 28672)
             throw std::runtime_error("Beam sweep needs 28 KiB of workgroup storage");
-        if (!tiled.classify)
-            tiled = makeDetector(true);
+        setupEdges();
         if (!ping[0].resource) {
             ping[0] = buffer(12 * G * 4);
             ping[1] = buffer(3 * P * 16);
         }
-        edgeBank = buffer((1 + 128 + EdgeLimit) * 16);
-        edgeCount = buffer(2 * sizeof(U), CR_BUFFER_READBACK);
-        map = buffer(G * 16);
         cells = buffer(G * 6 * 16);
         // std430: two uvec2 and a uint, rounded to a 24 byte packet.
         carry = buffer(2 * 4 * 512 * 16 * 2 * 24);
@@ -51,16 +57,22 @@ struct BeamPipelines : Pipelines {
         collect = kernel("beam-resolve", {R, R, W, RW}, 32);
     }
 
-    void checkEdges() {
+    void checkEdges(U limit = EdgeLimit) {
         const void *p = nullptr;
         CR(api.MapReadback(c, edgeCount.resource, &p));
         U number = *static_cast<const U *>(p);
-        bool invalid = static_cast<const U *>(p)[1] != 0;
+        U invalid = static_cast<const U *>(p)[1];
         CR(api.UnmapReadback(c, edgeCount.resource));
-        if (invalid)
+        if (number > limit)
+            throw std::runtime_error("Dielectric edge capacity exceeded: " + std::to_string(number));
+        if (invalid && limit == EdgeLimit)
             throw std::runtime_error("Beam requires air/water eta=.75, no finite sky window, and stock rates for live");
-        if (number > EdgeLimit)
-            throw std::runtime_error("Beam dielectric edge capacity exceeded: " + std::to_string(number));
+        if (invalid & 1u)
+            throw std::runtime_error("Phase requires a valid refractive index and no finite sky window");
+        if (invalid & 2u)
+            throw std::runtime_error("Phase moment is outside the FP16 range");
+        if (invalid)
+            throw std::runtime_error("Phase contribution exceeds the fixed-point accumulator range");
     }
 
     void runFixed(const string &method) {
