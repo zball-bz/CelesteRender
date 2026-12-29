@@ -20,7 +20,7 @@ MAX = 96
 G = (W + 2 * MAX) * (H + 2 * MAX)
 
 
-def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=False):
+def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=False, pace_60=False):
     """Yield (input, method, two screen planes, guarded fields, timestamps)."""
     if not frames or not methods or len({f.name for f in frames}) != len(frames):
         raise ValueError("Require a nonempty batch and unique frame names")
@@ -47,6 +47,8 @@ def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=
             plan.append(f"{f.name} {f.model} {x} {y} {f.pad} {f.guard} {count}")
         (p / "jobs.txt").write_text("\n".join(plan) + "\n", encoding="ascii")
         cmd = [EXE, p] + (["--motion"] if compact else [])
+        if pace_60:
+            cmd.append("--pace-60")
         proc = subprocess.run(cmd, cwd=BUILD, capture_output=True, check=False)
         if proc.returncode:
             log = (proc.stdout + proc.stderr).decode("utf8", errors="replace")

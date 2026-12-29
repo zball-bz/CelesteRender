@@ -3,6 +3,7 @@
 #include "profile.hpp"
 #include "fixed.hpp"
 #include "igpu/pipeline.hpp"
+#include <thread>
 
 struct Lab : Pipelines {
     using Pipelines::Pipelines;
@@ -13,33 +14,52 @@ struct Lab : Pipelines {
         runFixed(m);
         measuring = false;
     }
-    void test(const string &tag, const std::vector<string> &methods, int repeats, std::ostream &out) {
+    void test(const string &tag, const std::vector<string> &methods, int repeats, std::ostream &out,
+              bool pace60) {
         if (!repeats)
             return;
         std::mt19937 rng(5133);
         auto order = methods;
+        using Clock = std::chrono::steady_clock;
+        constexpr auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(16666667));
+        auto due = Clock::now(), previous = due;
         for (int r = -3; r < repeats; r++) {
             std::shuffle(order.begin(), order.end(), rng);
             for (auto &m : order) {
-                auto startTime = std::chrono::steady_clock::now();
+                // Pace individual submissions on this thread, outside both
+                // the GPU interval and the host solve/finish measurement.
+                if (pace60)
+                    std::this_thread::sleep_until(due);
+                auto startTime = Clock::now();
+                if (pace60) {
+                    due += period;
+                    if (due < startTime)
+                        due = startTime + period;
+                }
                 solve(m, true);
                 finish();
-                auto ms =
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startTime)
-                        .count();
+                using Milliseconds = std::chrono::duration<double, std::milli>;
+                double ms = Milliseconds(Clock::now() - startTime).count();
+                double gap = Milliseconds(startTime - previous).count();
+                previous = startTime;
                 double spans[24]{};
                 CR(FixedSpans(c, stamps, spans));
                 if (r < 0)
                     continue;
+                auto write = [&](const char *part, double time) {
+                    out << tag << ',' << m << ',' << part << ',' << r << ',' << time << ',' << ms;
+                    if (pace60)
+                        out << ',' << gap;
+                    out << '\n';
+                };
                 double total = 0;
                 for (int i = 0; i < stamps; i++) {
                     total += spans[i];
-                    out << tag << ',' << m << ',' << names[i] << ',' << r << ',' << spans[i] << ',' << ms
-                        << '\n';
+                    write(names[i], spans[i]);
                 }
                 if (!(total > 0) || total > ms + .1)
                     throw std::runtime_error("Invalid timer ordering");
-                out << tag << ',' << m << ",full," << r << ',' << total << ',' << ms << '\n';
+                write("full", total);
             }
         }
         out.flush();
@@ -80,11 +100,11 @@ struct Lab : Pipelines {
             throw std::runtime_error("Write failed " + file.string());
     }
 
-    void process(const fs::path &path, bool compact) {
+    void process(const fs::path &path, bool compact, bool pace60) {
         std::ifstream jobs(path / "jobs.txt");
         std::ofstream timing(path / "timing.csv");
         int repeats;
-        if (!(jobs >> repeats) || repeats < 0 || repeats > 300)
+        if (!(jobs >> repeats) || repeats < 0 || repeats > 12000)
             throw std::runtime_error("Bad repeat count");
         string line, tag;
         std::getline(jobs, line);
@@ -95,14 +115,14 @@ struct Lab : Pipelines {
         if (methods.empty())
             throw std::runtime_error("No variants");
         setupFixed(methods);
-        timing << "key,method,part,iteration,ms,host\n";
+        timing << "key,method,part,iteration,ms,host" << (pace60 ? ",gap_ms" : "") << '\n';
         int x, y;
         while (jobs >> tag >> model >> x >> y >> pad >> guard >> count) {
             if (tag.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != string::npos)
                 throw std::runtime_error("Bad input id");
             upload(path, tag, x, y);
             prepareFrame(path, tag);
-            test(tag, methods, repeats, timing);
+            test(tag, methods, repeats, timing, pace60);
             for (const auto &m : methods)
                 save(m, path / (tag + "-" + m + ".bin"), compact);
             std::cout << tag << std::endl;
@@ -112,8 +132,17 @@ struct Lab : Pipelines {
     }
 };
 int main(int argc, char **argv) {
-    if (argc != 2 && !(argc == 3 && string(argv[2]) == "--motion"))
+    if (argc < 2)
         return 2;
+    bool compact = false, pace60 = false;
+    for (int i = 2; i < argc; ++i) {
+        if (!compact && string(argv[i]) == "--motion")
+            compact = true;
+        else if (!pace60 && string(argv[i]) == "--pace-60")
+            pace60 = true;
+        else
+            return 2;
+    }
     SDL_SetMainReady();
     SDL_SetHintWithPriority("FNA3D_FORCE_DRIVER", "Vulkan", SDL_HINT_OVERRIDE);
     SDL_SetHintWithPriority("FNA3D_VULKAN_PIPELINE_CACHE_FILE_NAME", "kernels/bench.bin", SDL_HINT_OVERRIDE);
@@ -135,7 +164,7 @@ int main(int argc, char **argv) {
         if (!device)
             throw std::runtime_error(string("Could not open FNA3D Vulkan: ") + SDL_GetError());
         Lab bench(device);
-        bench.process(argv[1], argc == 3);
+        bench.process(argv[1], compact, pace60);
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         status = 1;

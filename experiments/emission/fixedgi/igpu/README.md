@@ -25,13 +25,21 @@ python3 -B igpu_bench.py --suite hot --pad 64 --guard 40 --repeats 300 \
   --profiles igpu igpu-low --label slim
 python3 -B igpu_bench.py --suite native --pad 64 --guard 16 --repeats 31 \
   --profiles material igpu igpu-low igpu-eco --label compact
+python3 -B igpu_bench.py --suite hot --pace-60 --pad 64 --guard 16 --repeats 420 \
+  --profiles igpu-eco --label native-clock
+python3 -B igpu_bench.py --suite hot --pace-60 --pad 64 --guard 16 --repeats 360 \
+  --profiles igpu-low igpu-eco --label native-pair
+python3 -B igpu_bench.py --suite steady --pad 64 --guard 40 --repeats 3000 \
+  --profiles igpu igpu-low --label steady
 ```
 
-输出在 `out/fixed-gi/igpu`。默认七档不包括额外的 `igpu-eco`，用 `--profiles` 显式选择它。每个文件的第一种方案是误差参考，`--label` 用来保留多轮数据。每个场景先预热三轮，再按固定随机种子交错运行各档。整批另有一个不进入统计的预热场景。JSON 保留逐轮 GPU 分项和主机等待时间，汇总从所有有效原始样本计算，同时给出单场景最高 P95。测量范围与上一级 README 相同。没有 Present、素材上传、读回或整帧 FPS。
+输出在 `out/fixed-gi/igpu`。常规对照默认七档，用 `--profiles` 显式加入 `igpu-eco`。定间隔和 steady 默认使用 `igpu`、`igpu-low`。每个文件的第一种方案是误差参考，`--label` 用来保留多轮数据。每个场景先预热三轮，再按固定随机种子交错运行各档。常规压力测试另有一个不进入统计的预热场景，定间隔和 steady 不加这一场景。JSON 保留逐轮 GPU 分项和主机等待时间，汇总从所有有效原始样本计算，同时给出单场景最高 P95。测量范围与上一级 README 相同。没有 Present、素材上传、读回或整帧 FPS。
 
 - `native` 复用 stress.py 的 14 个黑场、密集发光与极端几何场景。
 - `extra` 加入单点、转角狭缝、混合光学、屏外发光、散射、曲面折射和确定性随机材质。
 - `hot` 同时覆盖全网格发光、棋盘、细缝、条纹、迷宫和复杂材质。
+- `steady` 只测试满网格、迷宫和曲面折射。可用 1 到 12000 轮，在同一场景内连续运行，每轮不上传或读回。
+- `--pace-60` 使用当前主机线程，目标为相邻两次调用求解器的开始时刻相隔 16.67 ms。多档时每个时点只跑一个档位。等待在 GPU 时间戳外，主机实际起始间隔单独保存在 `gap_ms` 和 `submission_gaps_ms`。同一档多次调用之间可能还有其他档位。若求解太慢，实际间隔可超过目标。该试验用于观察核显空闲时的频率变化，不能替代整帧测试。
 - `igpu_check.py` 执行原有光学回归，另检查不同方向的一像素墙、封闭区域、四边最外圈光源及遮挡、四个朝向的单向体光与面光、强消光薄层、发光开口、混合与单独分配、反序运行和返回区宽度。比较可见区时使用 guard 定位输出。
 
 ## 为什么更快
