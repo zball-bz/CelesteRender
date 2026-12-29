@@ -4,15 +4,26 @@
 
 ## 用法
 
-需要项目先生成 `build/compute` 下的 Everest 6662 兼容 FNA3D 工程和 SDL2；Windows x64、VS 2022、CMake、Python 3.12 + NumPy、`glslangValidator` 和 `spirv-val`。没有 PATH 工具时，可复用本机旧实验保留的 WSL 可执行文件。构建产物在 `build/fixed-gi`，输出在 `out/fixed-gi`。
+原生基准需要 Git、CMake ≥ 3.22、C/C++17 编译器、Python 3.10+ 与 NumPy、SDL2 ≥ 2.26、Vulkan 驱动，以及 PATH 上的 `glslangValidator` 和 `spirv-val`。Linux 需 SDL2 开发包及可用的图形会话：测试创建隐藏的 SDL 窗口，不做 Present。使用 `vulkaninfo --summary` 和基准输出确认使用的是核显而非软件渲染器。Windows x64 使用 VS 2022；根工程可以下载 SDL2 SDK。构建产物在 `build/fixed-gi`，输出在 `out/fixed-gi`。
 
-在这个目录运行：
+从仓库根目录运行（Linux 上 `python` 可替换为 `python3`）。第一条 CMake 命令生成应用补丁的 FNA3D 源码，基准单独编译带时间戳的库，不会替换游戏使用的库。
 
-```powershell
+```sh
+git submodule update --init --recursive
+cmake -S . -B build/compute -DCELESTERENDER_COMPUTE=ON -DCMAKE_BUILD_TYPE=Release
+cd experiments/emission/fixedgi
 python -B build.py
 python -B verify.py
 python -B stress.py --repeats 31
+python -B stress.py --compare --pad 64 --guard 64 --repeats 31
+python -B stress.py --compare --pad 64 --guard 40 --repeats 31
 ```
+
+`--compare` 在同一设备上交错测量四种方案，包含从黑场到整个网格发光、实墙、棋盘格、狭缝和迷宫。输出 `profiles-p64-g40.json` 等文件，含 P50 / P95 / P99 / 最大 GPU 毫秒、分项原始样本和相对 `material` 的全场浮点比较。比较跨设备数据时请记录 GPU、驱动和功耗模式，勿将 GPU 微基准当成游戏 FPS。
+
+- `material` 为不变的基线。`packed` 只调整访存顺序：区间、角度矩分平面存放，X 轴叶节点按 16×8 读取并转置，接收按 8×16 分块。重点检查 `matches_material` 和 `max_abs_linear`。
+- `balanced` 在同一布局下给四个距离分量分配不同终端跨度，允许近似误差。`economy` 是原来的低成本对照。档位不自动改变外沿；`--pad` 是输入几何和发光范围，`--guard` 是内层受光和反弹范围。
+- 源码中 `line.comp` 和 `interface.comp` 目前要求工作组支持 512 个调用及 X 维 512。计时要求图形队列支持 Vulkan 时间戳。
 
 直接用材质光栅，不创建灯、玩家或场景对象：
 
@@ -59,6 +70,8 @@ python -B report.py
 |---|---:|---|---:|---:|
 | economy | 32 px | 全行双向扫描 | 48 向 | 1 |
 | material（默认） | 64 px | 全行双向扫描 | 64 向 | 1 |
+| packed | 64 px | 全行双向扫描 | 64 向 | 1 |
+| balanced | 64 / 64 / 32 / 16 px | 全行双向扫描 | 64 向 | 1 |
 | quality | 128 px | 全行双向扫描 | 96 向 | 4 |
 
 档位由调用方选定，不随房间、灯数、可见性或遮挡复杂度切换。终端跨度不是传播截断距离。几何通常外扩 64 px；`--guard 40` 只收缩接收和反弹区域。

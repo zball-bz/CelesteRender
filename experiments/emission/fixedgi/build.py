@@ -1,5 +1,6 @@
 """Build the standalone Vulkan material benchmark. No game assets needed."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -30,7 +31,10 @@ def tool(name):
     if path:
         return [path]
     directory = "glslang" if name == "glslangValidator" else "spirv"
-    return ["wsl.exe", "--exec", f"../core8a-fire/{directory}/usr/bin/{name}"]
+    fallback = Path("../core8a-fire") / directory / "usr/bin" / name
+    if os.name == "nt" and (BUILD / fallback).is_file():
+        return ["wsl.exe", "--exec", fallback.as_posix()]
+    raise FileNotFoundError(f"{name} is required on PATH (install glslang and SPIR-V Tools)")
 
 
 def shader(name, src, defines=()):
@@ -55,9 +59,9 @@ def shader(name, src, defines=()):
 
 
 def host():
-    if not (BUILD / "obj/CMakeCache.txt").exists():
-        run("cmake", "-S", HERE, "-B", "obj", "-G", "Visual Studio 17 2022", "-A", "x64")
-    run("cmake", "--build", "obj", "--config", "Release", "--parallel", "6")
+    generator = ["-G", "Visual Studio 17 2022", "-A", "x64"] if os.name == "nt" else []
+    run("cmake", "-S", HERE, "-B", "obj", *generator, "-DCMAKE_BUILD_TYPE=Release")
+    run("cmake", "--build", "obj", "--config", "Release", "--target", "fixed-bench", "--parallel", "6")
 
 
 def directions():
@@ -79,13 +83,16 @@ def material():
 
 
 def transport():
+    source = read(HERE / "transport.comp")
     for name in ["leaf", "rise", "fall", "receive", "expand", "narrow", "terminal"]:
         definitions = [name.upper() + "=1"]
         if name in ["expand", "narrow"]:
             definitions.append("FALL=1")
         if name == "terminal":
             definitions.extend(["FALL=1", "NARROW=1"])
-        shader("material-" + name, read(HERE / "transport.comp"), definitions)
+        shader("material-" + name, source, definitions)
+        shader("packed-" + name, source, [*definitions, "PACKED=1"])
+    shader("packed-tile", source, ["LEAF=1", "PACKED=1", "TILE_X=1"])
 
 
 def columns():

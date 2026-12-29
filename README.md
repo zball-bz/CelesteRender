@@ -82,6 +82,9 @@ for testing illumination before bloom.
 The [fixed-budget material solver](experiments/emission/fixedgi/README.md)
 adds a native optical G-buffer, one shared reciprocal hierarchy, fixed
 diffuse and boundary scans, and asset-free Vulkan regression checks.
+For a GPU comparison without a game installation, follow its Windows/Linux
+quick start and run `stress.py --compare --pad 64 --guard 40` from the lab
+directory. The capture-based studies require additional local inputs.
 
 ## Source pins
 

@@ -9,7 +9,7 @@ from PIL import Image
 from lab import OUT, frame, run
 
 FAMILIES = {"1A": 0, "4A": 1, "5A": 0, "6A": 2, "8A": 0}
-PROFILES = ("material", "quality", "economy")
+PROFILES = ("material", "packed", "balanced", "quality", "economy")
 
 
 def replay_material(model, source, numbers, profile="material", guard=64):

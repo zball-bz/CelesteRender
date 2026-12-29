@@ -93,7 +93,7 @@ struct Lab : Fixed {
             methods.push_back(tag);
         if (methods.empty())
             throw std::runtime_error("No variants");
-        setupFixed();
+        setupFixed(methods);
         timing << "key,method,part,iteration,ms,host\n";
         int x, y;
         while (jobs >> tag >> model >> x >> y >> pad >> guard >> count) {
@@ -116,8 +116,10 @@ int main(int argc, char **argv) {
     SDL_SetMainReady();
     SDL_SetHintWithPriority("FNA3D_FORCE_DRIVER", "Vulkan", SDL_HINT_OVERRIDE);
     SDL_SetHintWithPriority("FNA3D_VULKAN_PIPELINE_CACHE_FILE_NAME", "kernels/bench.bin", SDL_HINT_OVERRIDE);
-    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        std::cerr << "SDL video initialization: " << SDL_GetError() << '\n';
         return 1;
+    }
     SDL_Window *window = SDL_CreateWindow("Material GI bench", 0, 0, 80, 64,
                                           SDL_WINDOW_HIDDEN | FNA3D_PrepareWindowAttributes());
     FNA3D_PresentationParameters pp{};
@@ -130,7 +132,7 @@ int main(int argc, char **argv) {
     int status = 0;
     try {
         if (!device)
-            throw std::runtime_error("Could not open FNA3D Vulkan");
+            throw std::runtime_error(string("Could not open FNA3D Vulkan: ") + SDL_GetError());
         Lab bench(device);
         bench.process(argv[1], argc == 3);
     } catch (const std::exception &e) {

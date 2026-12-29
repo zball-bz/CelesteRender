@@ -110,8 +110,15 @@ vec2 damp(vec2 a, float d) {
 vec2 integral(vec2 k, float d) {
     return cmul(vec2(1., 0.) - damp(k, d), cinv(k));
 }
-int pulseBase(int n) {
-    return 8 * blocks(n) * (2 * n + 1) * (rows() + 1);
+int recordCount(int n) {
+    return blocks(n) * (2 * n + 1) * (rows() + 1);
+}
+int momentIndex(int i, int k, int n) {
+#ifdef PACKED
+    return k * recordCount(n) + i;
+#else
+    return 4 * i + k;
+#endif
 }
 struct Beam {
     vec3 f, b, sf, sb;
@@ -207,21 +214,29 @@ rays;
 Interval readRay(int b, int a, int v, int n) {
     if (b < 0 || b >= blocks(n))
         return blockRay();
-    int i = 2 * slot(b, a, v, n);
-    uvec4 lo = rays.data[i], hi = rays.data[i + 1];
+    int i = slot(b, a, v, n);
+#ifdef PACKED
+    uvec4 lo = rays.data[i], hi = rays.data[recordCount(n) + i];
+#else
+    uvec4 lo = rays.data[2 * i], hi = rays.data[2 * i + 1];
+#endif
     vec3 t = vec3(unpackHalf2x16(lo.x), unpackHalf2x16(lo.y).x);
     t = mix(t, 1. - t, notEqual((lo.y >> 16u) & uvec3(1, 2, 4), uvec3(0)));
     vec2 fb = unpackHalf2x16(lo.w), ss = unpackHalf2x16(hi.z);
     Beam e = Beam(vec3(unpackHalf2x16(lo.z), fb.x), vec3(fb.y, unpackHalf2x16(hi.x)),
                   vec3(unpackHalf2x16(hi.y), ss.x), vec3(ss.y, unpackHalf2x16(hi.w)));
-    int j = pulseBase(n) + (i >> 1);
+    int j = 8 * recordCount(n) + i;
     return Interval(t, e, unpackHalf2x16(rays.data[j >> 2][j & 3]));
 }
 #endif
 
 #if defined(LEAF) || defined(RISE)
 layout(std430, binding = 1) buffer Next {
+#ifdef PACKED
+    uvec4 data[];
+#else
     uint data[];
+#endif
 }
 nextRay;
 Interval join(Interval p, Interval q, float lenP, float lenQ) {
@@ -239,22 +254,36 @@ Interval join(Interval p, Interval q, float lenP, float lenQ) {
     return Interval(p.t * q.t, Beam(u.f + tq * l.f, l.b + tp * u.b, u.sf + tq * l.sf, l.sb + tp * u.sb), pulse);
 }
 void saveRay(int id, Interval v) {
-    int i = id * 8;
+    int count = recordCount(pc.n);
+    int j = count * 8 + id;
+    // Order zero owns transmission. Later orders must preserve those bits.
     if (pc.order == 0) {
         bvec3 high = greaterThan(v.t, vec3(.5));
         vec3 t = mix(v.t, 1. - v.t, high);
         uint flags = (high.x ? 1u : 0u) | (high.y ? 2u : 0u) | (high.z ? 4u : 0u);
-        nextRay.data[i] = packHalf2x16(t.xy);
-        nextRay.data[i + 1] = packHalf2x16(vec2(t.z, 0.)) | (flags << 16u);
+        uvec2 trans = uvec2(packHalf2x16(t.xy), packHalf2x16(vec2(t.z, 0.)) | (flags << 16u));
+#ifdef PACKED
+        nextRay.data[id].xy = trans;
+#else
+        nextRay.data[id * 8] = trans.x;
+        nextRay.data[id * 8 + 1] = trans.y;
+#endif
     }
-    nextRay.data[pulseBase(pc.n) + id] = packHalf2x16(v.pulse);
     Beam e = v.e;
-    nextRay.data[i + 2] = packHalf2x16(e.f.xy);
-    nextRay.data[i + 3] = packHalf2x16(vec2(e.f.z, e.b.x));
-    nextRay.data[i + 4] = packHalf2x16(e.b.yz);
-    nextRay.data[i + 5] = packHalf2x16(e.sf.xy);
-    nextRay.data[i + 6] = packHalf2x16(vec2(e.sf.z, e.sb.x));
-    nextRay.data[i + 7] = packHalf2x16(e.sb.yz);
+    uvec2 lo = uvec2(packHalf2x16(e.f.xy), packHalf2x16(vec2(e.f.z, e.b.x)));
+    uvec4 hi = uvec4(packHalf2x16(e.b.yz), packHalf2x16(e.sf.xy), packHalf2x16(vec2(e.sf.z, e.sb.x)),
+                     packHalf2x16(e.sb.yz));
+#ifdef PACKED
+    nextRay.data[j >> 2][j & 3] = packHalf2x16(v.pulse);
+    nextRay.data[id].zw = lo;
+    nextRay.data[count + id] = hi;
+#else
+    nextRay.data[j] = packHalf2x16(v.pulse);
+    nextRay.data[id * 8 + 2] = lo.x;
+    nextRay.data[id * 8 + 3] = lo.y;
+    for (int k = 0; k < 4; ++k)
+        nextRay.data[id * 8 + 4 + k] = hi[k];
+#endif
 }
 #ifdef RISE
 Interval merge(int b, int v, int a, int left) {
@@ -265,11 +294,37 @@ Interval merge(int b, int v, int a, int left) {
     return join(p, q, lengthOf(n, left), lengthOf(n, a - left));
 }
 #endif
+#ifdef TILE_X
+// A group reads a 16 x 8 rectangle in row order, then stores in column
+// order. The tail is a separate set of groups and never enters a barrier.
+shared Interval tile[128];
+#endif
 void main() {
     int id = int(gl_GlobalInvocationID.x), b, v, a;
+#ifdef TILE_X
+    const int X = 16, Y = 8;
+    int W = width(), H = rows() + 1;
+    if (id >= 3 * W * H)
+        return;
+    int group = int(gl_WorkGroupID.x), lane = int(gl_LocalInvocationIndex);
+    int plane = (W / X) * (H / Y);
+    bool tiled = group < 3 * plane;
+    if (tiled) {
+        int rect = group % plane;
+        b = (rect % (W / X)) * X + lane % X;
+        v = (rect / (W / X)) * Y + lane / X;
+        a = group / plane - 1;
+    } else {
+        int tail = id - plane * 3 * 128;
+        b = tail % W;
+        v = (H / Y) * Y + (tail / W) % max(1, H % Y);
+        a = tail / (W * max(1, H % Y)) - 1;
+    }
+#else
     coords(id, b, v, a);
     if (b >= blocks(pc.n))
         return;
+#endif
 #ifdef LEAF
     int endRow = wrap(v + a);
     int c = cell(b, v), d = cell(b, endRow);
@@ -285,6 +340,16 @@ void main() {
         Beam p = ray.e, q = z.e;
         ray.e = Beam(.5 * (p.f + q.f), .5 * (p.b + q.b), .5 * (p.sf + q.sf), .5 * (p.sb + q.sb));
     }
+#endif
+#ifdef TILE_X
+    if (tiled) {
+        tile[lane] = ray;
+        barrier();
+        ray = tile[(lane % Y) * X + lane / Y];
+        b = b - lane % X + lane / Y;
+        v = v - lane / X + lane % Y;
+    }
+    id = slot(b, a, v, 1);
 #endif
     saveRay(id, ray);
 }
@@ -324,9 +389,9 @@ Pair readPair(int b, int a, int v, int n) {
     return Pair(outerProduct(normalized, p.g), outerProduct(normalized, p.h));
 #else
     Pair p = Pair(mat4(0.), mat4(0.));
-    int off = 4 * slot(b, a, v, n);
+    int off = slot(b, a, v, n);
     for (int k = 0; k < 4; ++k) {
-        uvec4 q = parent.data[off + k];
+        uvec4 q = parent.data[momentIndex(off, k, n)];
         p.g[k] = unpack4(q.xy);
         p.h[k] = unpack4(q.zw);
     }
@@ -476,7 +541,7 @@ void main() {
     grad.data[id] = uvec4(pack4(d.g), pack4(d.h));
 #else
     for (int k = 0; k < 4; k++)
-        grad.data[4 * id + k] = uvec4(pack4(d.g[k]), pack4(d.h[k]));
+        grad.data[momentIndex(id, k, n)] = uvec4(pack4(d.g[k]), pack4(d.h[k]));
 #endif
 }
 #else
@@ -524,6 +589,13 @@ void main() {
     int W = 320 + 2 * pc.guard, N = W * (180 + 2 * pc.guard);
     if (i >= N)
         return;
+#ifdef PACKED
+    // Reindex only complete 8 x 16 tiles; the bottom rows use the original IDs.
+    int group = int(gl_WorkGroupID.x), lane = int(gl_LocalInvocationIndex);
+    int tilesX = W / 8;
+    if (pc.axis == 0 && group < tilesX * ((180 + 2 * pc.guard) / 16))
+        i = (group / tilesX * 16 + lane / 8) * W + (group % tilesX * 8 + lane % 8);
+#endif
     ivec2 p = ivec2(i % W, i / W) + (pc.pad - pc.guard);
     int u = pc.axis == 0 ? p.x : p.y, v = pc.axis == 0 ? p.y : p.x;
     int c = cell(u, v);

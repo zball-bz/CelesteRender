@@ -6,11 +6,23 @@ struct Fixed : Profile {
     Buf interfaces{};
     ID prepass{}, columns{}, spread{};
     ID classify{}, scan{}, shade{}, fit{}, scale{}, splat{}, catalog{}, angular{};
-    ID terminal{}, leaf{}, rise{}, fall{}, narrow{}, expand{}, receive{};
+    struct Kernels {
+        ID leaf, rise, terminal, narrow, expand, fall, receive;
+        ID tileX{};
+    };
+    Kernels baseline{}, packed{};
     Buf directions{}, hits{}, basis{}, coeff{}, sources{}, grid{}, cones{};
     bool native = false, projected = false;
 
-    void setupFixed() {
+    Kernels hierarchy(const string &prefix) {
+        return {
+            kernel(prefix + "leaf", {R, RW, R}, 24),           kernel(prefix + "rise", {R, RW, R}, 24),
+            kernel(prefix + "terminal", {R, R, RW, R, R}, 24), kernel(prefix + "narrow", {R, R, W, R, R}, 24),
+            kernel(prefix + "expand", {R, R, W, R, R}, 24),    kernel(prefix + "fall", {R, R, W, R, R}, 24),
+            kernel(prefix + "receive", {R, R, RW, R, R}, 24),
+        };
+    }
+    void setupFixed(const std::vector<string> &methods) {
         project = kernel("interface", {R, R, RW}, 16);
         interfaces = buffer(16 + (G + 2 * 256 * 512) * 4);
         classify = kernel("classify", {R, W, R, W}, 4);
@@ -27,13 +39,19 @@ struct Fixed : Profile {
         splat = kernel("import-splat", {R, R, RW, RW, R}, 16);
         catalog = kernel("catalog", {R, R, R, RW, W}, 16);
         angular = kernel("angular", {R, RW}, 4);
-        leaf = kernel("material-leaf", {R, RW, R}, 24);
-        rise = kernel("material-rise", {R, RW, R}, 24);
-        terminal = kernel("material-terminal", {R, R, RW, R, R}, 24);
-        narrow = kernel("material-narrow", {R, R, W, R, R}, 24);
-        expand = kernel("material-expand", {R, R, W, R, R}, 24);
-        fall = kernel("material-fall", {R, R, W, R, R}, 24);
-        receive = kernel("material-receive", {R, R, RW, R, R}, 24);
+        for (const auto &m : methods) {
+            if (m == "packed" || m == "balanced") {
+                if (!packed.leaf) {
+                    packed = hierarchy("packed-");
+                    packed.tileX = kernel("packed-tile", {R, RW, R}, 24);
+                }
+            } else if (m == "material" || m == "quality" || m == "economy") {
+                if (!baseline.leaf)
+                    baseline = hierarchy("material-");
+            } else {
+                throw std::runtime_error("Unknown pipeline " + m);
+            }
+        }
         auto radial = load("kernels/spectrum.dat");
         basis = buffer(U(radial.size() * 4));
         coeff = buffer((4096 + 1) * 16);
@@ -93,26 +111,32 @@ struct Fixed : Profile {
         });
         mark("cones");
     }
-    void transport(int threshold, int level) {
+    void transport(const Kernels &kerns, int threshold, const std::array<int, 4> &levelsByOrder) {
         for (int axis = 0; axis < 2; axis++)
             for (int order = 0; order < 4; order++) {
+                // The first order produces transmission for every later order.
+                int level = levelsByOrder[order];
                 int size = (axis ? 180 : 320) + 2 * pad, rows = (axis ? 320 : 180) + 2 * pad;
+                bool tiled = kerns.tileX && axis == 0 && size % 16 == 0;
                 int p[] = {axis, 1, origin[axis] & 511, order, pad, guard};
                 auto groups = [&]() { return ceildiv(records(size, rows, 511, p[1]), 128); };
                 pass("Fixed.Hierarchy", [&] {
-                    dispatch(leaf, {grid, levels[0], sources}, p, groups());
+                    dispatch(tiled ? kerns.tileX : kerns.leaf, {grid, levels[0], sources}, p, groups());
                     for (int k = 1; k <= level; k++) {
                         p[1] = 1 << k;
-                        dispatch(rise, {levels[k - 1], levels[k], grid}, p, groups());
+                        dispatch(kerns.rise, {levels[k - 1], levels[k], grid}, p, groups());
                     }
-                    dispatch(terminal, {levels[level], ping[(level + 1) & 1], ping[level & 1], cones, grid}, p,
+                    dispatch(kerns.terminal,
+                             {levels[level], ping[(level + 1) & 1], ping[level & 1], cones, grid}, p,
                              ceildiv((2 * p[1] + 1) * (rows + 1), 128));
                     for (int k = level - 1; k >= 0; k--) {
                         p[1] = 1 << k;
-                        ID down = p[1] >= threshold ? narrow : p[1] * 2 == threshold ? expand : fall;
+                        ID down = p[1] >= threshold       ? kerns.narrow
+                                  : p[1] * 2 == threshold ? kerns.expand
+                                                          : kerns.fall;
                         dispatch(down, {levels[k], ping[(k + 1) & 1], ping[k & 1], cones, grid}, p, groups());
                     }
-                    dispatch(receive, {grid, ping[0], field, cones, sources}, p, ceildiv(pitch(), 128));
+                    dispatch(kerns.receive, {grid, ping[0], field, cones, sources}, p, ceildiv(pitch(), 128));
                 });
             }
         mark("direct");
@@ -156,10 +180,13 @@ struct Fixed : Profile {
     }
     void runFixed(const string &m) {
         bool quality = m == "quality", small = m == "economy";
-        if (!quality && !small && m != "material")
-            throw std::runtime_error("Unknown pipeline " + m);
         raster();
-        transport(small ? 4 : 8, quality ? 7 : small ? 5 : 6);
+        if (m == "balanced")
+            transport(packed, 8, {6, 6, 5, 4});
+        else {
+            int n = quality ? 7 : small ? 5 : 6;
+            transport(m == "packed" ? packed : baseline, small ? 4 : 8, {n, n, n, n});
+        }
         diffuse();
         receiver(quality ? 96 : small ? 48 : 64, quality);
     }

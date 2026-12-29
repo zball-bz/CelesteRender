@@ -1,6 +1,7 @@
 """Headless material batch interface, independent of Celeste and earlier labs."""
 
 import csv
+import os
 import re
 import subprocess
 import tempfile
@@ -12,14 +13,14 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BUILD = ROOT / "build/fixed-gi"
 OUT = ROOT / "out/fixed-gi"
-EXE = BUILD / "obj/Release/fixed-bench.exe"
+EXE = BUILD / "obj/Release" / ("fixed-bench.exe" if os.name == "nt" else "fixed-bench")
 W, H = 320, 180
 P = W * H
 MAX = 96
 G = (W + 2 * MAX) * (H + 2 * MAX)
 
 
-def run(frames, methods=("material",), repeats=0, compact=False):
+def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=False):
     """Yield (input, method, two screen planes, guarded fields, timestamps)."""
     if not frames or not methods or len({f.name for f in frames}) != len(frames):
         raise ValueError("Require a nonempty batch and unique frame names")
@@ -50,6 +51,10 @@ def run(frames, methods=("material",), repeats=0, compact=False):
         if proc.returncode:
             log = (proc.stdout + proc.stderr).decode("utf8", errors="replace")
             raise RuntimeError(f"{log[-2000:]} (exit {proc.returncode})")
+        if show_device:
+            for line in (proc.stdout + proc.stderr).decode("utf8", errors="replace").splitlines():
+                if "Vulkan Device" in line or "Vulkan Driver" in line:
+                    print(line, flush=True)
         with (p / "timing.csv").open() as stream:
             rows = list(csv.DictReader(stream))
         for f in frames:

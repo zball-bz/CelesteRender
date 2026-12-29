@@ -166,7 +166,7 @@ def verify(profile="material"):
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     results = {}
-    for key in ("material", "quality", "economy"):
+    for key in ("material", "packed", "balanced", "quality", "economy"):
         results[key] = verify(key)
         print(key, results[key], flush=True)
     (OUT / "optical.json").write_text(json.dumps(results, indent=2))

@@ -14,15 +14,15 @@ from material import MaterialFrame
 COUNTS = (0, 1, 16, 64, 256, 1024, 4096)
 
 
-def native():
-    for count in (0, 1, 16, 256, 4096, 16384, 57600, 448 * 308):
-        f = MaterialFrame("pixels-" + str(count))
-        h, w = f.body.shape[:2]
+def native(pad=64, guard=64):
+    w, h = 320 + 2 * pad, 180 + 2 * pad
+    for count in sorted({0, 1, 16, 256, 4096, 16384, 57600, w * h}):
+        f = MaterialFrame("pixels-" + str(count), pad, guard)
         ids = (np.arange(count) * 1531 + 317) % (h * w)
         f.body[ids // w, ids % w] = (0.22, 0.31, 0.51)
         assert np.count_nonzero(f.body[..., 0]) == count
         yield f
-    y, x = np.indices((308, 448))
+    y, x = np.indices((h, w))
     shapes = {
         "clear": np.zeros_like(x, bool),
         "rock": np.ones_like(x, bool),
@@ -32,7 +32,7 @@ def native():
         "maze": np.random.default_rng(1017).random(x.shape) > 0.54,
     }
     for name, wall in shapes.items():
-        f = MaterialFrame(name)
+        f = MaterialFrame(name, pad, guard)
         f.transmission[wall] = 0.0
         f.opening[~wall] = 1.0
         f.world[0, :3] = (1.0, 0.67, 0.4)
@@ -111,14 +111,58 @@ def experiment(cases, repeats, legacy=False):
     return results
 
 
+def compare(pad, guard, repeats):
+    """Interleave the same cases on a single GPU, with no captures or game install."""
+    profiles = ["material", "packed", "balanced", "economy"]
+    batch = [MaterialFrame("warmup", pad, guard), *native(pad, guard)]
+    results = {}
+    for f, method, view, fields, rows in run(batch, profiles, repeats, show_device=True):
+        if f.name == "warmup":
+            continue
+        if method == "material":
+            baseline = view, fields
+        samples = [float(row["ms"]) for row in rows if row["part"] == "full"]
+        if len(samples) != repeats:
+            raise RuntimeError("Incomplete timing samples")
+        median, p95, p99, maximum = np.percentile(samples, [50, 95, 99, 100]).tolist()
+        same = all(np.array_equal(a.view("u4"), b.view("u4")) for a, b in zip(baseline, (view, fields)))
+        peak = max(float(np.max(np.abs(a - b))) for a, b in zip(baseline, (view, fields)))
+        results.setdefault(f.name, {})[method] = {
+            "ms": {"p50": median, "p95": p95, "p99": p99, "max": maximum},
+            "matches_material": same,
+            "max_abs_linear": peak,
+            "samples": rows,
+        }
+        print(
+            f"{f.name:17} {method:9} {median:7.3f} / {p95:7.3f} / {p99:7.3f} ms  exact={same} max={peak:.6g}",
+            flush=True,
+        )
+    return {"pad": pad, "guard": guard, "repeats": repeats, "cases": results}
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--imported", action="store_true")
+    p.add_argument("--compare", action="store_true", help="Native A/B: material, packed, balanced, economy")
+    p.add_argument("--pad", type=int, default=64, help="Geometry and source margin (--compare)")
+    p.add_argument("--guard", type=int, default=64, help="Receiver and return margin (--compare)")
     p.add_argument("--repeats", type=int, default=25)
     args = p.parse_args()
     if not 1 <= args.repeats <= 300:
         p.error("repeats must be 1..300")
     OUT.mkdir(exist_ok=True, parents=True)
+    if args.compare:
+        if args.imported:
+            p.error("--compare is asset-free; use --imported separately")
+        if not 0 <= args.guard <= args.pad <= 96 or args.guard % 4:
+            p.error("Require 0 <= guard <= pad <= 96 and guard divisible by 4")
+        results = compare(args.pad, args.guard, args.repeats)
+        path = OUT / f"profiles-p{args.pad}-g{args.guard}.json"
+        path.write_text(json.dumps(results, indent=2))
+        print(path)
+        raise SystemExit(0)
+    if (args.pad, args.guard) != (64, 64):
+        p.error("Use --compare to vary margins")
     values = {"native": experiment(list(native()), args.repeats)}
     if args.imported:
         commands = imported()
