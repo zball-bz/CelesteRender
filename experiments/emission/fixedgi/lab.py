@@ -20,6 +20,11 @@ OUT.mkdir(exist_ok=True, parents=True)
 
 
 class WaterSample(cap.Sample):
+    def write_camera(self, prefix):
+        from water_view import camera_layers
+
+        camera_layers(cap.c, self.stage, self.materials).tofile(prefix.with_suffix(".camera"))
+
     def write_interface(self, prefix):
         from water_view import write_interface
 

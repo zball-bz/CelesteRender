@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -18,10 +19,43 @@ W, H = 320, 180
 P = W * H
 MAX = 96
 G = (W + 2 * MAX) * (H + 2 * MAX)
+DEFAULT_FOCUS = 1.5
 
 
 def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=False, pace_60=False):
     """Yield (input, method, two screen planes, guarded fields, timestamps)."""
+    for f, m, v, h, timing, _ in _batch(frames, methods, repeats, compact, show_device, pace_60, None):
+        yield f, m, v, h, timing
+
+
+@dataclass
+class CameraOutput:
+    linear: np.ndarray
+    srgb: np.ndarray
+    exchange: np.ndarray
+    scattering: np.ndarray
+
+    @classmethod
+    def read(cls, path):
+        data = np.fromfile(path, "<f4").reshape(H, W, 8)
+        if not np.isfinite(data).all() or np.any(data[..., :3] < 0) or np.any(data[..., 7] < 0):
+            raise ValueError(f"{path.name}: invalid HDR output")
+        # The fourth word stores the packed, ungraded 8-bit colour.
+        return cls(data[..., :3], data.view("u1")[..., 12:15], data[..., 4:7], data[..., 7])
+
+
+def run_hdr(frames, methods=("beam",), repeats=0, *, focus=DEFAULT_FOCUS, show_device=False):
+    """Compact transport replay plus a CameraOutput from the same GPU submission."""
+    if not 0 <= focus <= 2.5:
+        raise ValueError("HDR focus must be in [0, 2.5]")
+    if not all(hasattr(f, "write_camera") for f in frames):
+        raise ValueError("HDR needs camera layers")
+    if not all(m in ("beam", "beam-flat", "beam-live") for m in methods):
+        raise ValueError("HDR needs a Beam optical field")
+    yield from _batch(frames, methods, repeats, True, show_device, False, float(focus))
+
+
+def _batch(frames, methods, repeats, compact, show_device, pace_60, focus):
     if not frames or not methods or len({f.name for f in frames}) != len(frames):
         raise ValueError("Require a nonempty batch and unique frame names")
     if len(set(methods)) != len(methods):
@@ -43,12 +77,16 @@ def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=
                 count = len(f.taps)
             if hasattr(f, "write_interface"):
                 f.write_interface(prefix)
+            if focus is not None:
+                f.write_camera(prefix)
             x, y = map(int, f.origin)
             plan.append(f"{f.name} {f.model} {x} {y} {f.pad} {f.guard} {count}")
         (p / "jobs.txt").write_text("\n".join(plan) + "\n", encoding="ascii")
         cmd = [EXE, p] + (["--motion"] if compact else [])
         if pace_60:
             cmd.append("--pace-60")
+        if focus is not None:
+            cmd.extend(["--hdr", str(focus)])
         proc = subprocess.run(cmd, cwd=BUILD, capture_output=True, check=False)
         if proc.returncode:
             log = (proc.stdout + proc.stderr).decode("utf8", errors="replace")
@@ -69,4 +107,5 @@ def run(frames, methods=("material",), repeats=0, compact=False, *, show_device=
                 rest = raw[8 * P :]
                 shape = (H + 2 * f.guard, W + 2 * f.guard)
                 fields = rest.reshape(-1, *shape) if compact else rest.reshape(11, *shape, 4)
-                yield f, m, view, fields, timing
+                screen = CameraOutput.read(p / f"{f.name}-{m}.bin.hdr") if focus is not None else None
+                yield f, m, view, fields, timing, screen

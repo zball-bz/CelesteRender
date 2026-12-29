@@ -1,0 +1,64 @@
+#version 450
+#include "common.glsl"
+layout(std430, binding = 1) readonly buffer InputLight {
+    Light data[];
+} lit;
+layout(std430, binding = 2) writeonly buffer Output {
+    Medium data[];
+} water;
+
+// Each pair has equal and opposite transfers. Its endpoints use the same
+// path test, guide and original donor limit. No in-place filtering.
+vec3 exchange(ivec2 p, uint flags, vec4 self) {
+    if (!has(flags, MOVABLE) || pc.strength == 0.)
+        return vec3(0.);
+    const ivec2 axes[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+    const int radius = 4;
+    vec3 transfer = vec3(0.);
+    for (int a = 0; a < 4; ++a) {
+        for (int r = 1; r <= radius; ++r) {
+            ivec2 q = p + axes[a] * r;
+            if (!connected(q, flags >> 8u))
+                break;
+            vec4 other = lit.data[indexOf(q)].water;
+            vec3 amount = pc.strength * (self.a - other.a) * BEAM_TINT;
+            transfer += clamp(amount, -.65 * self.rgb, .65 * other.rgb);
+        }
+    }
+    // Fixed divisor even at edges; renormalizing by live taps breaks conservation.
+    return transfer / float(4 * radius);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p))
+        return;
+    int i = indexOf(p);
+    Pixel px = camera.data[i];
+    uint flags = px.geometry.x;
+    Light a = lit.data[i];
+    vec3 paint = a.base.rgb;
+    vec3 delta = exchange(p, flags, a.water);
+    vec3 front = vec3(0.), halfPath = vec3(1.);
+    if (has(flags, WET)) {
+        if (has(flags, DYE))
+            paint = linear(unpackUnorm4x8(px.geometry.z).rgb) * a.base.a;
+        float length = a.separate.a * (has(flags, ACTOR | DYE) ? .5 : 1.);
+        halfPath = exp(-.5 * length * vec3(.035, .018, .010));
+        vec3 scatter = a.water.rgb + delta + a.separate.rgb;
+        scatter *= has(flags, ACTOR) ? .115 : (has(flags, DYE) ? .23 : 1.);
+        // Split the camera path in two equal optical lengths. For uniform
+        // scattering, the near fraction is (1-sqrt(T))/(1-T).
+        front = scatter / (1. + halfPath);
+        paint = paint * halfPath * halfPath + scatter;
+    }
+    if (has(flags, FALL)) {
+        float alpha = unpackUnorm4x8(px.geometry.w).w;
+        vec3 sheet = a.base.a * vec3(.12, .59, 1.08) * (.57 + .69 * alpha);
+        float opacity = min(.93, .87 * alpha) * (has(flags, ACTOR) ? .55 : 1.);
+        paint = mix(paint, sheet, opacity);
+        front *= 1. - opacity;
+    }
+    water.data[i] = Medium(vec4(paint, 0.), vec4(front, 0.), vec4(halfPath, 0.),
+                           vec4(delta, dot(a.water.rgb, vec3(.21, .72, .07))));
+}

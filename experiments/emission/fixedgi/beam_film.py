@@ -88,9 +88,11 @@ def magnified_normals(im, s, x, y):
     im.paste(crop, (640, 669))
 
 
-class Compare:
-    def __init__(self, records, metrics, rgb, light):
-        self.records, self.rgb, self.light = records, rgb, light
+class Replay:
+    """Common edit list and identical integer-pixel crops for all A/B panels."""
+
+    def __init__(self, records):
+        self.records = records
         self.program = [(i, 1) for i in range(COUNT)]
         offset = {}
         for name, _ in CLIPS:
@@ -98,6 +100,25 @@ class Compare:
         for name, start, end, rate in REPLAYS:
             for k in range(start, end):
                 self.program.extend([(offset[name] + k, rate)] * rate)
+
+    def detail(self, i):
+        row = self.records[i]
+        center = [r["player"] for r in self.records[max(0, i - 4) : i + 5] if r["clip"] == row["clip"]]
+        return detail_window(row, np.mean(center, axis=0))
+
+    def sequence(self):
+        last, frame = None, None
+        for entry in self.program:
+            if entry != last:
+                frame = self.draw(*entry)
+                last = entry
+            yield frame
+
+
+class Compare(Replay):
+    def __init__(self, records, metrics, rgb, light):
+        super().__init__(records)
+        self.rgb, self.light = rgb, light
         self.plate = Image.new("RGB", TARGET, "#0b1420")
         d = ImageDraw.Draw(self.plate)
         label(d, (30, 36), "对照  /  网格法线", 29, GRAY, True)
@@ -140,9 +161,7 @@ class Compare:
         d = ImageDraw.Draw(im)
         slow = rate != 1
         if slow:
-            # Follow the player in integer pixels with identical crops on every view.
-            center = [r["player"] for r in self.records[max(0, i - 4) : i + 5] if r["clip"] == row["clip"]]
-            stage, x, y = detail_window(row, np.mean(center, axis=0))
+            stage, x, y = self.detail(i)
             crop = np.s_[y : y + 90, x : x + 160]
         else:
             crop = np.s_[:, :]
@@ -168,14 +187,6 @@ class Compare:
             d.ellipse((x - 5, y - 5, x + 5, y + 5), fill=color)
             label(d, (1310 + j * 293, 734), f"{self.times[i, j]:.2f} ms", 33, INK, True)
         return np.asarray(im)
-
-    def sequence(self):
-        last, frame = None, None
-        for entry in self.program:
-            if entry != last:
-                frame = self.draw(*entry)
-                last = entry
-            yield frame
 
 
 def verify(path, reference, count):
@@ -232,12 +243,12 @@ def verify(path, reference, count):
     }
 
 
-def encode(name, frames, count, clean):
+def encode(name, frames, count, clean, *, directory=RESULT):
     size = "320x180" if clean else "1920x1080"
     checks = {0, 48, CLIPS[0][1] - 1, CLIPS[0][1], CLIPS[0][1] + 50, CLIPS[0][1] + 345, COUNT - 1, count - 1}
     if not clean:
         checks.update(range(COUNT, count, 120))
-    with tempfile.TemporaryDirectory(dir=RESULT) as tmp:
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
         path = Path(tmp) / name
         cmd = [
             "ffmpeg",
@@ -291,7 +302,7 @@ def encode(name, frames, count, clean):
         if ff.returncode or set(samples) != checks:
             raise RuntimeError(f"{name}: incomplete export")
         report = verify(path, samples, count)
-        path.replace(RESULT / name)
+        path.replace(directory / name)
         print(name, report, flush=True)
         return report
 

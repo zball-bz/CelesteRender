@@ -1,9 +1,4 @@
-"""Optical display of a refractive material, after the transport solve.
-
-The captured interface geometry is rasterized into one small row per curve.
-Both propagation signs then use fixed-size prefix scans/gathers. No player
-light cache, depth march per pixel, or beam traversal per pool.
-"""
+"""Shared 6A camera geometry, Vulkan layer packing and the legacy CPU control."""
 
 from types import SimpleNamespace
 
@@ -111,30 +106,63 @@ def layer(m, s, sign):
     m.reflection[safe] = fade[safe]
 
 
+def geometry(s):
+    m = SimpleNamespace(
+        slope=np.zeros((H, W), "f4"),
+        depth=np.full((H, W), 1.0e4, "f4"),
+        reflection=np.zeros((H, W), "f4"),
+        mx=X.copy(),
+        my=Y.copy(),
+    )
+    for sign in (1, -1):
+        layer(m, s, sign)
+    m.depth[~s.water] = 0.0
+    return m
+
+
+def movable_water(s, actor, dye):
+    return s.water & ~(actor | dye | s.solid | s.surface | s.fall | s.front)
+
+
+def camera_layers(c, s, d):
+    """Pack unlit art and camera metadata, never a lighting result or stock shaft."""
+    m = geometry(s)
+    y, x = c.coords(s)
+    actor = s.actor | d.actor
+    dye = c.cover(s, d)
+    opened = s.source[c.VIEW] & ~s.solid & ~actor
+    movable = movable_water(s, actor, dye)
+    # See hdr/common.glsl. UV and mirror are indices into the 320x180 view.
+    layers = np.zeros((H, W, 12), "<u4")
+    for bit, mask in enumerate((s.water, actor, dye, s.surface, s.fall, s.front, opened, movable)):
+        layers[..., 0] |= mask.astype("u4") << bit
+    layers[..., 0] |= s.owner.astype("u4") << 8
+    layers[..., 1] = (y * W + x) | ((m.my * W + m.mx) << 16)
+    color = layers.view("u1").reshape(H, W, 12, 4)
+    color[..., 2, :3] = np.where(opened[..., None], s.dry[..., :3], d.art)
+    color[..., 2, 3] = s.dry[..., 3]
+    color[..., 3, :3] = s.bg[..., :3]
+    color[..., 3, 3] = s.narrow[..., 3]
+    color[..., 4, :] = s.fore
+    color[..., 5, :3] = s.veil
+    color[..., 5, 3] = s.sheet[..., 3]
+    floats = layers.view("<f4")
+    floats[..., 6] = m.depth
+    floats[..., 7] = m.slope
+    floats[..., 8:11] = d.emission
+    floats[..., 11] = m.reflection
+    return layers
+
+
 def display(c, s, d, v, field):
     g = (field.shape[2] - W) // 2
     vertical = field[:, g : g + H, g : g + W]
     if len(vertical) == 2:  # Independent legacy controls have no excitation detector.
         vertical = np.pad(vertical, ((0, 3), (0, 0), (0, 0)))
-    incident = v[..., :3].sum(0)
-    zeros = lambda: np.zeros((H, W), "f4")
-    m = SimpleNamespace(
-        incident=incident,
-        waterlight=c.signal(incident),
-        slope=zeros(),
-        depth=np.full((H, W), 1.0e4, "f4"),
-        reflection=zeros(),
-        mx=X.copy(),
-        my=Y.copy(),
-        # The legacy display expects a shaft mask. Never feed it the
-        # game's decorative diagonal ray mesh: light comes from GI.
-        ray=zeros(),
-        flux=zeros(),
-        stripes=zeros(),
-    )
-    for sign in (1, -1):
-        layer(m, s, sign)
-    m.depth[~s.water] = 0.0
+    m = geometry(s)
+    m.incident = v[..., :3].sum(0)
+    m.waterlight = c.signal(m.incident)
+    m.ray = np.zeros((H, W), "f4")  # Never use the decorative ray mesh.
     m.flux = vertical[3]
     m.stripes = np.clip(vertical[3] - vertical[4], -0.5, 1.8)
     base = c.body_world(s, d, v, c.DEFAULT)

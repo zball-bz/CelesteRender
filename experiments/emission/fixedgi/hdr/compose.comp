@@ -1,0 +1,77 @@
+#version 450
+#include "common.glsl"
+layout(std430, binding = 1) readonly buffer InputLight {
+    Light data[];
+} lit;
+layout(std430, binding = 2) readonly buffer Water {
+    Medium data[];
+} water;
+struct OutputPixel {
+    vec3 radiance;
+    uint code;
+    vec4 exchange;
+};
+layout(std430, binding = 3) writeonly buffer Output {
+    OutputPixel data[];
+} outputView;
+
+// Extended sRGB transfer: no clamp, quantization or highlight compression.
+vec3 encodeRGB(vec3 v) {
+    return mix(12.92 * v, 1.055 * pow(v, vec3(1. / 2.4)) - .055, greaterThan(v, vec3(.0031308)));
+}
+
+// A single hue-preserving display transform. No frame histogram or feedback.
+vec3 tone(vec3 hdr) {
+    float peak = max(hdr.r, max(hdr.g, hdr.b));
+    vec3 v = hdr * pow(.20 / (.02 + peak), .14);
+    peak = max(v.r, max(v.g, v.b));
+    if (peak > .61) {
+        float h = peak - .61;
+        v *= (.61 + .39 * h / (.39 + h)) / peak;
+    }
+    return encodeRGB(v);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p))
+        return;
+    int i = indexOf(p);
+    Pixel px = camera.data[i];
+    int uv = int(px.geometry.y & 65535u), mirror = int(px.geometry.y >> 16u);
+    uint f = px.geometry.x, g = camera.data[uv].geometry.x;
+    bool visible = has(f, WET) && has(g, WET) && (f >> 8u) == (g >> 8u) && !has(f | g, ACTOR | DYE);
+
+    // One displacement for the transmitted scene. The reflected sample has
+    // its own coordinates and only travels through the front half of the water.
+    Medium m = water.data[uv];
+    vec3 hdr = m.through.rgb;
+    float energy = lit.data[i].base.a;
+    if (visible) {
+        float R = .80 * pow(px.glow.w, .46);
+        vec3 reflection = lit.data[mirror].base.rgb * vec3(.92, .985, 1.);
+        hdr = mix(hdr, m.halfPath.rgb * reflection + m.nearSide.rgb, R);
+    }
+    if (has(f, CREST) && !has(f | g, ACTOR)) {
+        float slope = uintBitsToFloat(px.overlays.w);
+        float flash = clamp(1. - 5. * abs(slope + .03), 0., 1.);
+        float rim = (.72 + 1.36 * flash * flash) * energy * .90;
+        hdr = .109 * hdr + .90 * rim * vec3(.43, 1.02, 1.23);
+    }
+    if (visible)
+        hdr += .90 * energy * exp(-uintBitsToFloat(px.overlays.z) / 2.5) * vec3(.028, .069, .117);
+    if (has(g, FRONT)) {
+        float a = unpackUnorm4x8(camera.data[uv].overlays.y).a;
+        vec3 sheet = lit.data[uv].base.a * vec3(.18, .60, 1.02) * (.57 + .68 * a);
+        float opacity = min(.91, a * .87 * .92) * (has(g, ACTOR) ? .46 : 1.);
+        hdr = mix(hdr, sheet, opacity);
+    }
+    // These two parallax plates were authored for premultiplied over and
+    // additive blending in display codes, not as scene lights. Reproduce
+    // those operations with unbounded floats before the one final shoulder.
+    vec4 fg = unpackUnorm4x8(px.overlays.x);
+    vec3 veil = unpackUnorm4x8(px.overlays.y).rgb;
+    vec3 plate = encodeRGB(hdr) * uncovered(px.overlays.x) + fg.rgb + veil;
+    uint code = packUnorm4x8(vec4(tone(linear(plate)), 0.));
+    outputView.data[i] = OutputPixel(hdr, code, water.data[i].exchange);
+}

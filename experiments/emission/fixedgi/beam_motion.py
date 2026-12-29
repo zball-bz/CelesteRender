@@ -40,6 +40,42 @@ def capture_index():
     return entries
 
 
+def capture_batch(shot, start):
+    """Read the unlit layers and disallow the stock diagonal shaft overlay."""
+    name = shot["capture"]
+    batch = [frame(2, name, j, GUARD) for j in range(start, min(shot["length"], start + 32))]
+    for f in batch:
+        s = f.stage
+        if s.frame == 0:
+            shot.update(first_update=f.update, room=f.room, ray_pixels_excluded=0)
+        if (
+            f.update != shot["first_update"] + s.frame
+            or f.room != shot["room"]
+            or s.meta["sid"] != "Celeste/6-Reflection"
+            or s.meta["frame"] != s.frame
+        ):
+            raise ValueError(f"Capture discontinuity: {f.name}")
+        # The stock layer must not be baked into albedo either.
+        if s.water.any():
+            np.testing.assert_array_equal(s.dry[s.water], cap.c.image(s.p, "dry")[s.water])
+            shot["ray_pixels_excluded"] += int(np.count_nonzero(s.rays[..., 3][s.water]))
+        del s.rays
+    return batch
+
+
+def frame_record(f):
+    s = f.stage
+    return {
+        "clip": s.key,
+        "frame": s.frame,
+        "update": f.update,
+        "room": f.room,
+        "player": np.subtract(s.info["player"], s.origin).astype(float).tolist(),
+        "tension": sum(o["tensions"] for o in s.info["bodies"]),
+        "ripples": sum(o["ripples"] for o in s.info["bodies"]),
+    }
+
+
 def digest(v, h):
     check = hashlib.sha256()
     check.update(v)
@@ -107,17 +143,8 @@ def render(repeats):
         )
         for shot in clips:
             name, length = shot["capture"], shot["length"]
-            shot["ray_pixels_excluded"] = 0
             for start in range(0, length, 32):
-                batch = [frame(2, name, j, GUARD) for j in range(start, min(length, start + 32))]
-                for f in batch:
-                    # Check the captured base too: merely zeroing the decorative
-                    # overlay would not help if its colour was baked into albedo.
-                    s = f.stage
-                    if s.water.any():
-                        np.testing.assert_array_equal(s.dry[s.water], cap.c.image(s.p, "dry")[s.water])
-                        shot["ray_pixels_excluded"] += int(np.count_nonzero(s.rays[..., 3][s.water]))
-                    del s.rays  # fail on any attempted use in either display
+                batch = capture_batch(shot, start)
                 # A solve with no previous frame, reversed order and no controls.
                 reference = {
                     f.name: digest(v, h) for f, _, v, h, _ in run(batch[::-1], ["beam"], compact=True)
@@ -126,25 +153,7 @@ def render(repeats):
                     s = f.stage
                     idx = len(metadata)
                     if method == PROFILES[0]:
-                        if s.frame == 0:
-                            shot["first_update"] = f.update
-                            shot["room"] = f.room
-                        if (
-                            f.update != shot["first_update"] + s.frame
-                            or f.room != shot["room"]
-                            or s.meta["sid"] != "Celeste/6-Reflection"
-                            or s.meta["frame"] != s.frame
-                        ):
-                            raise ValueError(f"Capture discontinuity: {f.name}")
-                        record = {
-                            "clip": name,
-                            "frame": s.frame,
-                            "update": f.update,
-                            "room": f.room,
-                            "player": np.subtract(s.info["player"], s.origin).astype(float).tolist(),
-                            "tension": sum(o["tensions"] for o in s.info["bodies"]),
-                            "ripples": sum(o["ripples"] for o in s.info["bodies"]),
-                        }
+                        record = frame_record(f)
                     gpu = timed(rows, repeats)
                     timestamps[method].append(gpu)
                     for r, times in enumerate(gpu):

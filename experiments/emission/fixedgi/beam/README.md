@@ -16,11 +16,13 @@ python -B beam_check.py
 本机实录另需 `build/sky-hrc`、`build/water-6a`、FlatLight 的解码器和逐帧图层。视频使用 FFmpeg、ffprobe、Pillow 和微软雅黑（Linux 可用 Noto Sans CJK）。不需要旧的 GI 结果或角色灯光缓存。
 
 ```sh
-python -B render.py 6A clip-under 345 --guard 40 --method beam
-python -B render.py 6A clip-under 345 --guard 40 --method beam-flat
+python -B render.py 6A clip-under 345 --guard 40 --method beam --compose classic
+python -B render.py 6A clip-under 345 --guard 40 --method beam-flat --compose classic
 python -B beam_motion.py --repeats 5
 python -B beam_film.py --gpu "RTX 4090"
 ```
+
+这组对照固定使用旧合成。单帧工具的 Beam 档现在默认使用 [线性 HDR 合成](../hdr/README.md)，该实验另有同帧新旧合成对照和独立输出目录。
 
 最后一条的 `--gpu` 只设置画面标签，按前一条打印的 Vulkan 设备填写。输出在 `out/fixed-gi/beam6a`：
 

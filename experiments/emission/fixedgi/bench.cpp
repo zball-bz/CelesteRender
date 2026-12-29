@@ -4,15 +4,18 @@
 #include "fixed.hpp"
 #include "igpu/pipeline.hpp"
 #include "beam/pipeline.hpp"
+#include "hdr/composite.hpp"
 #include <thread>
 
-struct Lab : BeamPipelines {
-    using BeamPipelines::BeamPipelines;
+struct Lab : CameraPipelines {
+    using CameraPipelines::CameraPipelines;
 
     void solve(const string &m, bool timing) {
         if (timing)
             start();
         runFixed(m);
+        if (display.resource)
+            compose();
         measuring = false;
     }
     void test(const string &tag, const std::vector<string> &methods, int repeats, std::ostream &out,
@@ -72,10 +75,14 @@ struct Lab : BeamPipelines {
             CR(api.CopyBuffer(c, field.resource, 0, readback.resource, 0, bytes));
             if (isBeam(method))
                 CR(api.CopyBuffer(c, edgeBank.resource, 0, edgeCount.resource, 0, edgeCount.bytes));
+            if (display.resource)
+                CR(api.CopyBuffer(c, display.resource, 0, displayRead.resource, 0, display.bytes));
         });
         finish();
         if (isBeam(method))
             checkEdges();
+        if (display.resource)
+            saveDisplay(file.string() + ".hdr");
         const void *raw = nullptr;
         CR(api.MapReadback(c, readback.resource, &raw));
         std::ofstream stream(file, std::ios::binary);
@@ -107,7 +114,7 @@ struct Lab : BeamPipelines {
             throw std::runtime_error("Write failed " + file.string());
     }
 
-    void process(const fs::path &path, bool compact, bool pace60) {
+    void process(const fs::path &path, bool compact, bool pace60, bool hdr, float focus) {
         std::ifstream jobs(path / "jobs.txt");
         std::ofstream timing(path / "timing.csv");
         int repeats;
@@ -122,6 +129,8 @@ struct Lab : BeamPipelines {
         if (methods.empty())
             throw std::runtime_error("No variants");
         setupFixed(methods);
+        if (hdr)
+            setupDisplay(methods, focus);
         timing << "key,method,part,iteration,ms,host" << (pace60 ? ",gap_ms" : "") << '\n';
         int x, y;
         while (jobs >> tag >> model >> x >> y >> pad >> guard >> count) {
@@ -129,6 +138,8 @@ struct Lab : BeamPipelines {
                 throw std::runtime_error("Bad input id");
             upload(path, tag, x, y);
             prepareFrame(path, tag);
+            if (hdr)
+                uploadDisplay(path / (tag + ".camera"));
             test(tag, methods, repeats, timing, pace60);
             for (const auto &m : methods)
                 save(m, path / (tag + "-" + m + ".bin"), compact);
@@ -141,13 +152,19 @@ struct Lab : BeamPipelines {
 int main(int argc, char **argv) {
     if (argc < 2)
         return 2;
-    bool compact = false, pace60 = false;
+    bool compact = false, pace60 = false, hdr = false;
+    float focus = 0;
     for (int i = 2; i < argc; ++i) {
         if (!compact && string(argv[i]) == "--motion")
             compact = true;
         else if (!pace60 && string(argv[i]) == "--pace-60")
             pace60 = true;
-        else
+        else if (!hdr && string(argv[i]) == "--hdr" && i + 1 < argc) {
+            std::istringstream value(argv[++i]);
+            if (!(value >> focus) || !value.eof())
+                return 2;
+            hdr = true;
+        } else
             return 2;
     }
     SDL_SetMainReady();
@@ -171,7 +188,7 @@ int main(int argc, char **argv) {
         if (!device)
             throw std::runtime_error(string("Could not open FNA3D Vulkan: ") + SDL_GetError());
         Lab bench(device);
-        bench.process(argv[1], compact, pace60);
+        bench.process(argv[1], compact, pace60, hdr, focus);
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         status = 1;

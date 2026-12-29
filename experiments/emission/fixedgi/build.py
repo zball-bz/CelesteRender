@@ -145,6 +145,14 @@ def beam():
         shader("beam-" + part, source, ["DEPTH=9"] if part == "sweep" else [])
 
 
+def hdr():
+    folder = HERE / "hdr"
+    common = read(folder / "common.glsl")
+    for part in ("light", "scatter", "compose"):
+        source = read(folder / (part + ".comp")).replace('#include "common.glsl"', common)
+        shader("hdr-" + part, source)
+
+
 if __name__ == "__main__":
     for task in sys.argv[1:] or [
         "host",
@@ -158,6 +166,7 @@ if __name__ == "__main__":
         "interface",
         "igpu",
         "beam",
+        "hdr",
     ]:
         if task == "host":
             host()
@@ -173,6 +182,8 @@ if __name__ == "__main__":
             igpu()
         elif task == "beam":
             beam()
+        elif task == "hdr":
+            hdr()
         elif task in ("classify", "line", "receiver", "interface"):
             shader(task, read(HERE / (task + ".comp")))
         else:

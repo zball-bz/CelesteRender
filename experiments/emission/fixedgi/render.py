@@ -6,23 +6,35 @@ from pathlib import Path
 
 from PIL import Image
 
-from lab import OUT, frame, run
+from gi_runtime import DEFAULT_FOCUS, run_hdr
+from lab import OUT, cap, frame, run
 
 FAMILIES = {"1A": 0, "4A": 1, "5A": 0, "6A": 2, "8A": 0}
 PROFILES = ("material", "packed", "balanced", "quality", "economy", "beam", "beam-flat", "beam-live")
 
 
-def replay_material(model, source, numbers, profile="material", guard=64):
+def replay_material(
+    model, source, numbers, profile="material", guard=64, *, compose="auto", focus=DEFAULT_FOCUS
+):
     if not re.fullmatch("[a-z0-9-]+", source) or profile not in PROFILES:
         raise ValueError("Bad capture or material profile")
     if profile.startswith("beam") and model != 2:
         raise ValueError("Beam replay requires a 6A capture")
+    if compose not in ("auto", "classic", "hdr"):
+        raise ValueError("Unknown camera mode")
+    hdr = compose == "hdr" or (compose == "auto" and profile.startswith("beam"))
+    if hdr and not profile.startswith("beam"):
+        raise ValueError("The HDR camera requires a Beam profile")
     if guard not in (40, 64) or any(n < 0 for n in numbers):
         raise ValueError("Bad guard or frame")
     for start in range(0, len(numbers), 24):
         batch = [frame(model, source, n, guard) for n in numbers[start : start + 24]]
-        for f, _, view, fields, _ in run(batch, [profile], compact=True):
-            yield f, f.display(view, fields)
+        if hdr:
+            for f, _, _, _, _, camera in run_hdr(batch, [profile], focus=focus):
+                yield f, cap.c.grade(camera.srgb)
+        else:
+            for f, _, view, fields, _ in run(batch, [profile], compact=True):
+                yield f, f.display(view, fields)
 
 
 if __name__ == "__main__":
@@ -33,6 +45,10 @@ if __name__ == "__main__":
     parser.add_argument("--count", type=int, default=1)
     parser.add_argument("--guard", type=int, choices=(40, 64), default=64)
     parser.add_argument("--method", choices=PROFILES, default="material")
+    parser.add_argument("--compose", choices=("auto", "hdr", "classic"), default="auto")
+    parser.add_argument(
+        "--focus", type=float, default=DEFAULT_FOCUS, help="HDR redistribution strength, 0..2.5"
+    )
     parser.add_argument("--out", type=Path, default=OUT / "replay")
     args = parser.parse_args()
     if args.count < 1:
@@ -40,8 +56,16 @@ if __name__ == "__main__":
     args.out.mkdir(parents=True, exist_ok=True)
     indices = range(args.first, args.first + args.count)
     for sample, image in replay_material(
-        FAMILIES[args.chapter], args.capture, indices, args.method, args.guard
+        FAMILIES[args.chapter],
+        args.capture,
+        indices,
+        args.method,
+        args.guard,
+        compose=args.compose,
+        focus=args.focus,
     ):
-        target = args.out / f"{sample.name}-{args.method}-g{args.guard}.png"
+        hdr = args.method.startswith("beam") and args.compose != "classic"
+        suffix = f"-hdr{args.focus:g}" if hdr else ""
+        target = args.out / f"{sample.name}-{args.method}-g{args.guard}{suffix}.png"
         Image.fromarray(image).save(target)
         print(target, flush=True)

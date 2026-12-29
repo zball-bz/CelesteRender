@@ -1,0 +1,76 @@
+#version 450
+#include "common.glsl"
+layout(std430, binding = 1) readonly buffer Field {
+    vec4 data[];
+} field;
+layout(std430, binding = 2) writeonly buffer Output {
+    Light data[];
+} lit;
+
+int at(ivec2 p, int plane) {
+    int width = W + 2 * pc.guard;
+    return 2 * P + plane * width * (H + 2 * pc.guard) + (p.y + pc.guard) * width + p.x + pc.guard;
+}
+vec3 incident(ivec2 p) {
+    int i = indexOf(p);
+    return field.data[i].rgb + field.data[P + i].rgb;
+}
+float pencil(ivec2 p) {
+    // The narrow flux is a component of the incident light, not a new lamp.
+    float total = dot(incident(p), vec3(.21, .72, .07));
+    return min(total, field.data[at(p, 10)].x);
+}
+float rowGuide(ivec2 p, uint pool) {
+    float x = pencil(p);
+    ivec2 l = p - ivec2(1, 0), r = p + ivec2(1, 0);
+    return .25 * ((connected(l, pool) ? pencil(l) : x) + 2. * x +
+                  (connected(r, pool) ? pencil(r) : x));
+}
+float guide(ivec2 p, uint pool) {
+    // Separable three-tap tent. Return a missing tap to the same pixel.
+    float x = rowGuide(p, pool);
+    ivec2 u = p - ivec2(0, 1), d = p + ivec2(0, 1);
+    return .25 * ((connected(u, pool) ? rowGuide(u, pool) : x) + 2. * x +
+                  (connected(d, pool) ? rowGuide(d, pool) : x));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p))
+        return;
+    int i = indexOf(p);
+    Pixel px = camera.data[i];
+    uint flags = px.geometry.x;
+    vec4 art = unpackUnorm4x8(px.geometry.z);
+    vec3 pigment = linear(art.rgb);
+    vec3 J = incident(p);
+    const vec3 response = vec3(.22, .57, .21);
+    float energy = dot(J, response);
+    // Keep reflected pigment and actual emission separate. Neither early
+    // gain compression nor the old water brightness shoulder is applied.
+    vec3 world = .78 * pigment * mix(vec3(energy), J, .56) + .64 * px.glow.rgb;
+    if (has(flags, OPEN))
+        world += .88 * linear(unpackUnorm4x8(px.geometry.w).rgb) * uncovered(px.geometry.z);
+    if (has(flags, ACTOR))
+        world = pigment;
+
+    Light result = Light(vec4(world, energy), vec4(0.), vec4(0.));
+    if (has(flags, WET)) {
+        float path = 9. + 22. * (1. - exp(-uintBitsToFloat(px.overlays.z) / 29.));
+        float density = (1. - exp(-.027 * path)) * (.29 + .71 * exp(-uintBitsToFloat(px.overlays.z) / 48.));
+        // The transport ABI exposes a scalar for the pencil. Use the local
+        // chromaticity for the remaining bulk term, rather than adding it twice.
+        float narrow = pencil(p);
+        vec3 wide = J * max(0., 1. - narrow / max(1.e-8, dot(J, vec3(.21, .72, .07))));
+        vec3 tint = mix(vec3(.027, .29, .79), vec3(.023, .38, .50), .36);
+        vec3 bulk = .69 * density * tint * mix(vec3(dot(wide, response)), wide, .36);
+        result.water.rgb = bulk + .36 * narrow * BEAM_TINT;
+        if (has(flags, MOVABLE))
+            result.water.a = guide(p, flags >> 8u);
+        float excitation = field.data[at(p, 0)].a + field.data[at(p, 5)].a;
+        result.separate.rgb = .82 * .47 * excitation * vec3(.17, .53, .62) +
+                              density * max(0., wide.r - .38 * wide.b) * vec3(.10, .10, .128);
+        result.separate.a = path;
+    }
+    lit.data[i] = result;
+}
