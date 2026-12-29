@@ -167,6 +167,10 @@ float halfChord(int a) {
     return .5 * (a == 0 ? CHORD_A : CHORD_D);
 }
 vec3 projected(int i, int face) {
+#ifdef PHASE
+    if ((atlas.data[PROJECTION_MASK] & (1 << face)) == 0)
+        return vec3(0.);
+#endif
 #ifdef IGPU
     // At n=1 the phase mask is zero, so the host can supply the atlas
     // stride in that slot. Missing lobes alias a single cleared plane.

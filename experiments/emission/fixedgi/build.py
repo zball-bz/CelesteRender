@@ -153,10 +153,14 @@ def phase():
     layout = read(HERE / "beam/layout.comp")
     layout = layout.replace('#include "common.glsl"', read(HERE / "beam/common.glsl"))
     shader("phase-layout", layout, ["PHASE=1"])
-    for part in ("leaf", "receive"):
-        shader("phase-" + part, read(HERE / "transport.comp"), [part.upper() + "=1", "PHASE=1"])
-    root = read(HERE / "transport.comp").replace('#include "stagger.glsl"', read(folder / "stagger.glsl"))
-    shader("phase-stagger", root, ["FALL=1", "NARROW=1", "STAGGER=1"])
+    shader("phase-classify", read(HERE / "classify.comp"), ["IGPU=1", "PHASE=1"])
+    hierarchy = read(HERE / "transport.comp")
+    flags = ["PACKED=1", "PHASE=1"]
+    shader("phase-leaf", hierarchy, [*flags, "LEAF=1"])
+    shader("phase-tile", hierarchy, [*flags, "LEAF=1", "TILE_X=1"])
+    shader("phase-receive", hierarchy, [*flags, "RECEIVE=1"])
+    root = hierarchy.replace('#include "stagger.glsl"', read(folder / "stagger.glsl"))
+    shader("phase-stagger", root, ["PACKED=1", "FALL=1", "NARROW=1", "STAGGER=1"])
     for part in ("extract", "resolve", "transport"):
         src = read(folder / (part + ".comp")).replace('#include "common.glsl"', common)
         if part == "transport":

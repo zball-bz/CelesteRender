@@ -28,9 +28,7 @@ struct Pipelines : Fixed {
         // The Phase and iGPU solvers can reuse the hierarchy without
         // creating the stock detector's 512-lane kernels.
         bool stockDisplay = !original.empty();
-        if (needHierarchy)
-            original.push_back("material");
-        if (exact)
+        if (needHierarchy || exact)
             original.push_back("packed");
         Fixed::setupFixed(original, stockDisplay);
         if (exact || full || low || eco)

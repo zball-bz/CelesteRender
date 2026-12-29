@@ -12,6 +12,11 @@ struct PhasePipelines : BeamPipelines {
     };
 
     Kernels cut{};
+    Detector phaseDetector{};
+    // Additional requested planes, independent of the receiver's own
+    // dependencies. Diagnostics need both axes; the camera needs neither.
+    enum DirectionOutput { Camera = 0, Vertical = 4, All = 6 };
+    DirectionOutput directionOutput = All;
     Buf phaseMoments{}, nextMoments{};
     ID phaseLayout{}, extract16{}, extract32{}, repack{}, inject{}, regular{}, lite{}, fine{}, stagger{};
 
@@ -33,16 +38,19 @@ struct PhasePipelines : BeamPipelines {
         if (!enabled)
             return;
         setupEdges();
-        cut = baseline;
+        cut = packed;
         cut.leaf = kernel("phase-leaf", {R, RW, R, R}, 24);
+        cut.tileX = kernel("phase-tile", {R, RW, R, R}, 24);
         cut.receive = kernel("phase-receive", {R, R, RW, R, R, R}, 24);
+        phaseDetector = tiled;
+        phaseDetector.classify = kernel("phase-classify", {R, W, R, W}, 8);
         phaseMoments = levels[7];
         // The two adjoint buffers are dead between the last FALL and
         // diffuse(). Use them as the dose and arrival banks respectively.
         nextMoments = ping[1];
         if (nextMoments.bytes < PhaseLimit * (Values + 8 * 4) * 16 || ping[0].bytes < 6 * G * 16)
             throw std::runtime_error("Phase scratch exceeds the adjoint allocation");
-        phaseLayout = kernel("phase-layout", {R, R, W, RW}, sizeof(Parameters));
+        phaseLayout = kernel("phase-layout", {R, R, W, RW, R}, sizeof(Parameters));
         extract16 = kernel("phase-extract16", {RW, R, R, R, R, R, W}, sizeof(PhaseParams));
         extract32 = kernel("phase-extract32", {RW, R, R, R, R, R, W}, sizeof(PhaseParams));
         repack = kernel("phase-repack", {RW, R, RW, W}, sizeof(PhaseParams));
@@ -63,10 +71,10 @@ struct PhasePipelines : BeamPipelines {
         if (!isPhase(method))
             return BeamPipelines::runFixed(method);
         raster();
-        Parameters layout{pad, guard, 0, 0, int(method == "phase-flat"), 0, 0, 0};
+        Parameters layout{pad, guard, 0, 0, int(method == "phase-flat") | directionOutput, 0, 0, 0};
         pass("Phase.Boundaries", [&] {
             CR(api.FillBuffer(c, edgeBank.resource, 0, sizeof(U), 0));
-            dispatch(phaseLayout, {grid, interfaces, map, edgeBank}, layout,
+            dispatch(phaseLayout, {grid, interfaces, map, edgeBank, scene}, layout,
                      ceildiv((320 + 2 * pad) * (180 + 2 * pad), 128));
         });
         mark("surface");
@@ -103,6 +111,6 @@ struct PhasePipelines : BeamPipelines {
         });
         mark("deposit");
         diffuse(prepass, columns, 16, 16);
-        detect(tiled, 48);
+        detect(phaseDetector, 48);
     }
 };

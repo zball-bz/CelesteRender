@@ -31,7 +31,7 @@ def replay_material(
     for start in range(0, len(numbers), 24):
         batch = [frame(model, source, n, guard) for n in numbers[start : start + 24]]
         if hdr:
-            for f, _, _, _, _, camera in run_hdr(batch, [profile], focus=focus):
+            for f, _, _, _, _, camera in run_hdr(batch, [profile], focus=focus, interface_only=True):
                 yield f, cap.c.grade(camera.srgb)
         else:
             for f, _, view, fields, _ in run(batch, [profile], compact=True):

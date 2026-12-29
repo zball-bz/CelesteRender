@@ -109,6 +109,10 @@ void main() {
         if ((flags & 512u) != 0u)
             group = 5;
     }
+    // Record the final routing, after binding to a carrier. Extra bits
+    // for fully occluded emitters are safe; missing a live lobe is not.
+    if (group < 5)
+        atomicOr(atlas.data[63 * G], 1 << group);
     // Never distribute power to a diagonal texel across a blocked corner.
     float weights[4], sum = 0.;
     ivec2 mainCell = ivec2(floor(position + .5));

@@ -33,7 +33,7 @@ PROFILES = ("phase-flat", "phase", "phase-lite", "phase-fine", "beam")
 
 def signature(v, h, camera):
     # RGB and linear views both alias strided channels of the HDR readback.
-    return digest(v, h), digest(camera.linear.copy(), camera.srgb.copy())
+    return digest(v, h[-2:]), digest(camera.linear.copy(), camera.srgb.copy())
 
 
 def record(tmp, repeats):
@@ -56,10 +56,12 @@ def record(tmp, repeats):
                     f.name: signature(v, h, camera)
                     for f, _, v, h, _, camera in run_hdr(batch[::-1], ("phase",), focus=0)
                 }
-                jobs = run_hdr(batch, PROFILES, repeats, focus=0, show_device=not metadata)
+                # Compare the camera-only reduction against a reversed,
+                # five-field solve, not just another run of the same mask.
+                jobs = run_hdr(batch, PROFILES, repeats, focus=0, show_device=not metadata, interface_only=True)
                 for f, method, v, h, rows, camera in jobs:
                     i = len(metadata)
-                    if camera.exchange.any() or not np.array_equal(h[3], h[4]):
+                    if camera.exchange.any() or not np.array_equal(h[0], h[1]):
                         raise ValueError(f"Unexpected display gain: {f.name}/{method}")
                     if method == "phase-flat":
                         item = frame_record(f)
@@ -73,7 +75,7 @@ def record(tmp, repeats):
                         rgb[i, 1] = cap.c.grade(camera.srgb)
                         hist["phase-flat"] += difference(rgb[i, 1][roi], rgb[i, 0][roi])
                         light[i, 0] = (v[..., :3].sum(0) - flat) @ WEIGHTS
-                        light[i, 1] = h[3, GUARD : GUARD + H, GUARD : GUARD + W]
+                        light[i, 1] = h[0, GUARD : GUARD + H, GUARD : GUARD + W]
                         item["peak_hdr"] = float(camera.linear.max())
                     else:
                         hist[method] += difference(cap.c.grade(camera.srgb)[roi], rgb[i, 1][roi])
@@ -104,6 +106,7 @@ def record(tmp, repeats):
         "repeats": repeats,
         "focus": 0,
         "reverse_checked": COUNT,
+        "interface_only": True,
         "water_frames": sum(r["pixels"] > 0 for r in metadata),
         "water_pixels": pixels,
         "peak_hdr": max(r["peak_hdr"] for r in metadata),

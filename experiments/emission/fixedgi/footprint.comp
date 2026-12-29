@@ -27,7 +27,8 @@ int sampleAt(int i, int plane, int channel) {
 void main() {
     int i = int(gl_GlobalInvocationID.x);
     int c = int(gl_GlobalInvocationID.y);
-    if (i >= G)
+    // Only the isotropic plane participates in the two-axis exchange.
+    if (i >= G || (atlas.data[PROJECTION_MASK] & 1) == 0)
         return;
     int plane = (15 * (c / 3) + c % 3) * G, channel = c * G;
     int origin = sampleAt(i, plane, channel);

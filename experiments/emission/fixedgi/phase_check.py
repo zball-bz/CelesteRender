@@ -1,9 +1,12 @@
 """Numerical regressions for the phase-space path. No game or capture required."""
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from beam_check import sheet
-from gi_runtime import run
+from gi_runtime import G, H, MAX, P, W, run, run_hdr
+from hdr_check import camera
 from material import InterfaceField, MaterialFrame
 
 RADIUS = 14
@@ -279,6 +282,85 @@ def check_scratch():
         raise AssertionError("An oversized interface set was silently truncated")
 
 
+def check_demand():
+    # Both halo and visible skin touches must keep their incident axes.
+    # Use a non-tile-aligned width to exercise the scalar leaf fallback.
+    f = MaterialFrame("demand", 52, 40, (-8, -36))
+    y = np.indices(f.opening.shape)[0]
+    f.interfaces = InterfaceField((y >= 134).astype("u1"))
+    f.interfaces.add(1, 1, 82, 0.3)
+    f.lobe((0, 1))[122, 20:-20] = [0.28, 0.41, 0.19]
+    f.excitation[122, 20:-20] = 0.07
+    f.transmission[151:172, 199:204] = 0
+    f.transmission[136:, 32] = 0
+    f.transmission[187, 34:-10] = 0.45
+    f.albedo[f.transmission >= 0] = [0.5, 0.4, 0.6]
+    f.normal[::3, :, 0] = 73
+    f.normal[:, ::4, 1] = 205
+    f.normal[70:130, 111:133, :2] = (129, 127)
+    camera(f)[..., 2] = 0xFF808080
+    dark = MaterialFrame("dark-mixed", 0, 0)
+    camera(dark)[..., 2] = 0xFF808080
+    tests = [f, dark]
+    methods = ("phase", "phase-flat", "phase-lite", "phase-fine", "beam")
+    raw = {}
+    for item, method, v, h, _ in run(tests, methods):
+        raw[item.name, method] = (v.copy(), h[10, ..., :2].transpose(2, 0, 1).copy())
+        if item is f:
+            assert h[10].max() > 0.01 and h[5, ..., :3].max() > 0.001
+        else:
+            assert not h.any()
+    controls = {}
+    for item, method, v, h, _, cam in run_hdr(tests, methods):
+        view, optical = raw.pop((item.name, method))
+        assert h.shape[0] == 5
+        np.testing.assert_array_equal(view, v)
+        np.testing.assert_array_equal(optical, h[-2:])
+        controls[item.name, method] = (v, h[-2:], cam.linear, cam.srgb)
+    for item, method, v, h, _, cam in run_hdr(tests[::-1], methods[::-1], interface_only=True):
+        assert h.shape[0] == 2
+        expected = controls.pop((item.name, method))
+        for a, b in zip(expected, (v, h, cam.linear, cam.srgb)):
+            np.testing.assert_array_equal(a, b, err_msg=f"{item.name} / {method}")
+        if item is f:
+            assert cam.linear.max() > 0.01
+
+
+def check_projection_mask():
+    # Captured commands are classified on the GPU. Start from dark
+    # materials to make missing lobes and stale flags independently visible.
+    scene = np.zeros(4 * P + 2 * G + 16, "<u4")
+    scene[P : 2 * P] = 0x80808080
+    scene[2 * P : 3 * P] = 0x10000000
+    scene[-16:].view("<f4").reshape(4, 4)[1, 3] = -1.0  # vertical sky direction
+    pad, surface = 64, 106
+    labels = scene[4 * P : 4 * P + G].reshape(H + 2 * MAX, W + 2 * MAX)
+    labels[MAX + surface :] = 4 << 8
+    wet = np.zeros((H + 2 * pad, W + 2 * pad), "u1")
+    wet[pad + surface :] = 1
+    water = InterfaceField(wet)
+    water.add(1, 1, surface, 0.25)
+    cases = []
+    faces = ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), None)
+    for k, face in enumerate(faces):
+        taps = np.empty((0, 12), "<f4")
+        if face is not None:
+            taps = np.array([[151, 88, 80, 3, 0.8, 0.9, 1, 0, *face, 0, 0]], "<f4")
+        cases.append(
+            SimpleNamespace(
+                name=f"command{k}", pad=pad, guard=40, model=2, origin=(-71, 22),
+                pack=scene.tobytes, taps=taps, write_interface=water.write,
+            )
+        )
+    for face, (_, _, _, fields, _) in zip(faces, run(cases, ("phase",))):
+        if face is None:
+            assert not fields.any(), "projected source leaked into next job"
+        else:
+            assert fields[0].max() > 0.1
+            # Only the upward lobe faces directly away from the interface.
+            assert (fields[10].max() > 0.01) == (face != (0, -1))
+
+
 if __name__ == "__main__":
     check_lens()
     check_slit()
@@ -287,4 +369,6 @@ if __name__ == "__main__":
     check_distant()
     check_dry()
     check_scratch()
+    check_demand()
+    check_projection_mask()
     print("Phase checks passed")

@@ -104,7 +104,7 @@ bool visit(Strip ray, inout History path, ivec2 p, float a, float b) {
     bool wall = material.w >= 0.;
     if (material.w == 0.)
         return false;
-    if (!wall && (info.w != 0u) != ray.wet) {
+    if (!wall && ((info.w & 1u) != 0u) != ray.wet) {
         float u = ray.d.x, v = ray.d.y;
         // x entrance occupies [0,u], y entrance [u,u+v].
         float l = min(u, b), r = max(u, a);
@@ -137,8 +137,12 @@ bool visit(Strip ray, inout History path, ivec2 p, float a, float b) {
         if (peak >= .5 / SCALE) {
             CHECK_SUM(detector.data[5 * pitch + i / 4][i % 4], peak)
             DEPOSIT(detector.data[i], dose)
-            DEPOSIT(detector.data[fx], dose * ray.d.x)
-            DEPOSIT(detector.data[fy], dose * ray.d.y)
+            // Never skip residence, clipping, or surface handoff. Only
+            // suppress reductions proven unused by every downstream read.
+            if ((info.w & 2u) != 0u)
+                DEPOSIT(detector.data[fx], dose * ray.d.x)
+            if ((info.w & 4u) != 0u)
+                DEPOSIT(detector.data[fy], dose * ray.d.y)
         }
     }
     path.distance += .5 * length;
@@ -162,6 +166,9 @@ void propagate(uvec4 edge, vec2 direction, vec2 aperture, mat4 flux) {
     vec2 span = ax == 0 ? d.x * (1. - aperture.yx) : d.x + d.y * aperture;
     float period = d.x + d.y;
     Strip ray = Strip(flux / (span.y - span.x), d, stepXY, wet);
+    float peakDensity = maximum(envelope) / (span.y - span.x);
+    vec4 rates = grid.world.rates;
+    float slowest = min(.0075, min(min(rates.x, rates.y), min(rates.z, rates.w)));
     History path = History(vec4(1.), 0.);
     ivec2 adjacent = ivec2(stepXY.x, -stepXY.y);
     // A strip is no wider than one projected cell. On the next diagonal
@@ -188,6 +195,13 @@ void propagate(uvec4 edge, vec2 direction, vec2 aperture, mat4 flux) {
         } else if (!first)
             break;
         if (all(lessThan(path.tr, vec4(1.e-7))))
+            break;
+        // A unit cell integrates chord(s) to 1, and any entry face
+        // subtends at most unit projected width. Both a dose and a new
+        // interface moment are bounded by the surviving absolute density.
+        // Check periodically; never use the signed sum as a cutoff.
+        if ((stepIndex & 7) == 7 && maximum(path.tr) * peakDensity *
+            exp(-slowest * path.distance) < .49 / SCALE)
             break;
         if (span.x >= d.y) {
             cell.x += stepXY.x;

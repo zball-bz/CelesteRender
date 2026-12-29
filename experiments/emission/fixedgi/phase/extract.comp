@@ -17,6 +17,8 @@ int cell(int u, int v) {
     return address(pc.axis == 0 ? ivec2(u, v) : ivec2(v, u));
 }
 vec3 coeff(int i, int face) {
+    if ((atlas.power[PROJECTION_MASK] & (1 << face)) == 0)
+        return vec3(0.);
     int j = (pc.order * 5 + face) * (3 * G) + i;
     return (2. * PI * grid.world.units.y) * vec3(atlas.power[j], atlas.power[j + G], atlas.power[j + 2 * G]);
 }

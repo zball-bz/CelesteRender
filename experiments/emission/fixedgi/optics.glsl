@@ -1,6 +1,7 @@
 // Transport ABI, independent of capture formats, material names and owners.
 // p = (x+96,y+96) in a 512x372 canvas. All colours are linear, not sRGB.
 const int P = 320 * 180, G = 512 * 372;
+const int PROJECTION_MASK = 63 * G;
 struct Material {
     uvec2 medium;   // extinction RGB / -1 (volume) or transmission (surface)
     uvec2 response; // single-scatter albedo or surface rho*(1-tau) / opening

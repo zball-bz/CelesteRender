@@ -45,6 +45,12 @@ void response(int i) {
         neutral = 0.;
     }
     vec2 normal = (mat.xy * 255. - 128.) / 127. * mix(.82, .38, mat.a);
+#ifdef PHASE
+    // A fused UNORM decode and subtract can leave a small nonzero value
+    // for byte 128. Match the exact neutral-axis test in the interface map.
+    uvec2 encoded = (uvec2(view.data[P + i]) >> uvec2(0u, 8u)) & 255u;
+    normal = mix(normal, vec2(0.), equal(encoded, uvec2(128u)));
+#endif
 #ifdef IGPU
     // Emitting inclusions are always in the visible region. Gather this
     // small plane once instead of fetching a whole material per ray.

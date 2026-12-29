@@ -52,8 +52,13 @@ class CameraOutput:
         return cls(data[..., :3], data.view("u1")[..., 12:15], data[..., 4:7], data[..., 7])
 
 
-def run_hdr(frames, methods=("beam",), repeats=0, *, focus=None, show_device=False):
-    """Compact transport replay plus a CameraOutput from the same GPU submission."""
+def run_hdr(frames, methods=("beam",), repeats=0, *, focus=None, show_device=False, interface_only=False):
+    """Return compact transport plus the camera from the same GPU submission.
+
+    The default retains all five compact fields. With interface_only=True
+    the fields array contains just the last two (interface power) planes.
+    Receiver views and the camera are unchanged.
+    """
     if focus is None:
         focus = default_focus(methods)
     if not 0 <= focus <= 2.5:
@@ -62,10 +67,10 @@ def run_hdr(frames, methods=("beam",), repeats=0, *, focus=None, show_device=Fal
         raise ValueError("HDR needs camera layers")
     if not all(m in OPTICAL_METHODS for m in methods):
         raise ValueError("HDR needs a Beam or Phase optical field")
-    yield from _batch(frames, methods, repeats, True, show_device, False, float(focus))
+    yield from _batch(frames, methods, repeats, True, show_device, False, float(focus), interface_only)
 
 
-def _batch(frames, methods, repeats, compact, show_device, pace_60, focus):
+def _batch(frames, methods, repeats, compact, show_device, pace_60, focus, interface_only=False):
     if not frames or not methods or len({f.name for f in frames}) != len(frames):
         raise ValueError("Require a nonempty batch and unique frame names")
     if len(set(methods)) != len(methods):
@@ -97,6 +102,8 @@ def _batch(frames, methods, repeats, compact, show_device, pace_60, focus):
             cmd.append("--pace-60")
         if focus is not None:
             cmd.extend(["--hdr", str(focus)])
+        if interface_only:
+            cmd.append("--interface-only")
         proc = subprocess.run(cmd, cwd=BUILD, capture_output=True, check=False)
         if proc.returncode:
             log = (proc.stdout + proc.stderr).decode("utf8", errors="replace")
@@ -117,5 +124,7 @@ def _batch(frames, methods, repeats, compact, show_device, pace_60, focus):
                 rest = raw[8 * P :]
                 shape = (H + 2 * f.guard, W + 2 * f.guard)
                 fields = rest.reshape(-1, *shape) if compact else rest.reshape(11, *shape, 4)
+                if interface_only and len(fields) != 2:
+                    raise ValueError(f"{f.name}/{m}: invalid interface readback")
                 screen = CameraOutput.read(p / f"{f.name}-{m}.bin.hdr") if focus is not None else None
                 yield f, m, view, fields, timing, screen

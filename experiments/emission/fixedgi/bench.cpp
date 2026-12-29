@@ -73,16 +73,18 @@ struct Lab : CameraPipelines {
     void save(const string &method, const fs::path &file, bool compact) {
         const bool opticalView = compact && model == 2;
         if (opticalView && !motionPack)
-            motionPack = kernel("motion-pack", {R, W}, 4);
+            motionPack = kernel("motion-pack", {R, W}, 8);
         solve(method, false);
         U bytes = (2 * P + (compact ? 0 : 11 * pitch())) * 16;
         pass("Read", [&] {
             CR(api.CopyBuffer(c, field.resource, 0, readback.resource, 0, bytes));
             // Mapped staging memory is not necessarily CPU-cached. Gather
-            // the five motion channels on the device after the timed solve.
+            // the requested motion channels on the device after the timed solve.
             if (opticalView) {
-                U extra = 5 * pitch() * sizeof(float);
-                dispatch(motionPack, {field, ping[0]}, pitch(), ceildiv(pitch(), 128));
+                U planes = directionOutput == Camera ? 2 : 5;
+                U params[] = {pitch(), planes};
+                U extra = planes * pitch() * sizeof(float);
+                dispatch(motionPack, {field, ping[0]}, params, ceildiv(pitch(), 128));
                 CR(api.CopyBuffer(c, ping[0].resource, 0, readback.resource, bytes, extra));
                 bytes += extra;
             }
@@ -106,7 +108,7 @@ struct Lab : CameraPipelines {
             throw std::runtime_error("Write failed " + file.string());
     }
 
-    void process(const fs::path &path, bool compact, bool pace60, bool hdr, float focus) {
+    void process(const fs::path &path, bool compact, bool pace60, bool hdr, float focus, bool interfaceOnly) {
         std::ifstream jobs(path / "jobs.txt");
         std::ofstream timing(path / "timing.csv");
         int repeats;
@@ -128,6 +130,9 @@ struct Lab : CameraPipelines {
         while (jobs >> tag >> model >> x >> y >> pad >> guard >> count) {
             if (tag.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != string::npos)
                 throw std::runtime_error("Bad input id");
+            if (interfaceOnly && model != 2)
+                throw std::runtime_error("Interface readback requires water camera layers");
+            directionOutput = !compact ? All : (model == 2 && !interfaceOnly) ? Vertical : Camera;
             upload(path, tag, x, y);
             prepareFrame(path, tag);
             if (hdr)
@@ -144,11 +149,13 @@ struct Lab : CameraPipelines {
 int main(int argc, char **argv) {
     if (argc < 2)
         return 2;
-    bool compact = false, pace60 = false, hdr = false;
+    bool compact = false, pace60 = false, hdr = false, interfaceOnly = false;
     float focus = 0;
     for (int i = 2; i < argc; ++i) {
         if (!compact && string(argv[i]) == "--motion")
             compact = true;
+        else if (!interfaceOnly && string(argv[i]) == "--interface-only")
+            interfaceOnly = true;
         else if (!pace60 && string(argv[i]) == "--pace-60")
             pace60 = true;
         else if (!hdr && string(argv[i]) == "--hdr" && i + 1 < argc) {
@@ -159,6 +166,8 @@ int main(int argc, char **argv) {
         } else
             return 2;
     }
+    if (interfaceOnly && !(compact && hdr))
+        return 2;
     SDL_SetMainReady();
     SDL_SetHintWithPriority("FNA3D_FORCE_DRIVER", "Vulkan", SDL_HINT_OVERRIDE);
     SDL_SetHintWithPriority("FNA3D_VULKAN_PIPELINE_CACHE_FILE_NAME", "kernels/bench.bin", SDL_HINT_OVERRIDE);
@@ -180,7 +189,7 @@ int main(int argc, char **argv) {
         if (!device)
             throw std::runtime_error(string("Could not open FNA3D Vulkan: ") + SDL_GetError());
         Lab bench(device);
-        bench.process(argv[1], compact, pace60, hdr, focus);
+        bench.process(argv[1], compact, pace60, hdr, focus, interfaceOnly);
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         status = 1;

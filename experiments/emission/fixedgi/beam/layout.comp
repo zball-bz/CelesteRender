@@ -17,6 +17,35 @@ layout(std430, binding = 3) buffer Edges {
     EDGE_BANK;
 } bank;
 
+#ifdef PHASE
+layout(std430, binding = 4) readonly buffer View {
+    uint data[];
+} view;
+
+// A volume samples F only on axes where its normal has a component.
+// Both wall scattering and skin reception can also see the adjacent
+// volume via a cardinal crossing. Keep those faces even in the halo.
+uint demand(ivec2 p) {
+    uint mask = uint(pc.mode) & 6u;
+    if (mask == 6u)
+        return mask;
+    ivec2 v = p - pc.pad;
+    if (all(greaterThanEqual(v, ivec2(0))) && v.x < 320 && v.y < 180) {
+        uint code = view.data[P + 320 * v.y + v.x];
+        if ((code & 255u) != 128u)
+            mask |= 2u;
+        if (((code >> 8u) & 255u) != 128u)
+            mask |= 4u;
+    }
+    int i = address(p);
+    if ((p.x > 0 && boundary(grid.cells[i - 1])) || (p.x + 1 < WIDTH && boundary(grid.cells[i + 1])))
+        mask |= 2u;
+    if ((p.y > 0 && boundary(grid.cells[i - 512])) || (p.y + 1 < HEIGHT && boundary(grid.cells[i + 512])))
+        mask |= 4u;
+    return mask;
+}
+#endif
+
 // Evaluate the incident sky once per angular cell, including the solid
 // angle at the axes where a single centre sample would be most biased.
 void sky(int id) {
@@ -76,7 +105,7 @@ uint link(ivec2 p, int ax, uint a) {
         mesh = true;
         break;
     }
-    if (pc.mode == 1)
+    if ((pc.mode & 1) != 0)
         normal = vec2(0., 1.);
 #ifdef PHASE
     bank.edges[slot - 1u] = uvec4(ax, a != 0u, packHalf2x16(normal), uint(p.x) | (uint(p.y) << 16u));
@@ -110,7 +139,7 @@ void main() {
     // Keep both links, medium, and interior/exterior flag in one fetch on
     // the hottest grid walk. Flat faces use the same path as tilted ones.
     uint left = link(p, 0, label) & SLOT, up = link(p, 1, label) & SLOT;
-    layoutMap.tag[i] = uvec4(grid.cells[address(p)].medium, left | (up << 16u), label);
+    layoutMap.tag[i] = uvec4(grid.cells[address(p)].medium, left | (up << 16u), uint(label != 0u) | demand(p));
 #else
     layoutMap.tag[i] = uvec4(label == 0u ? 9u : 16u, link(p, 0, label), link(p, 1, label), 0u);
 #endif

@@ -71,7 +71,9 @@ struct Fixed : Profile {
         auto radial = load("kernels/spectrum.dat");
         basis = buffer(U(radial.size() * 4));
         coeff = buffer((4096 + 1) * 16);
-        sources = buffer(G * 63 * 4);
+        // 60 projected planes, 3 bound-emitter planes, then one presence
+        // mask. Plane offsets and the native .angular file stay unchanged.
+        sources = buffer((G * 63 + 1) * 4);
         grid = buffer(10 * 16 + G * 32);
         cones = buffer(9 * 6144 * 16);
         pass("Fixed.Tables", [&] {
@@ -97,6 +99,9 @@ struct Fixed : Profile {
             auto power = projected ? load(path / (tag + ".angular"), G * 60 * 4) : std::vector<U>();
             pass("Fixed.MaterialInput", [&] {
                 CR(api.UploadBuffer(c, grid.resource, 0, grid.bytes, cells.data()));
+                // Native files can contain arbitrary lobes. Never infer
+                // absence from the command count or the previous frame.
+                CR(api.FillBuffer(c, sources.resource, 63 * G * 4, 4, projected ? 31u : 0u));
                 if (projected)
                     CR(api.UploadBuffer(c, sources.resource, 0, U(power.size() * 4), power.data()));
             });
@@ -146,10 +151,11 @@ struct Fixed : Profile {
                 int p[] = {axis, 1, leafPhase, order, pad, guard};
                 auto groups = [&]() { return ceildiv(records(size, rows, 511, p[1]), 128); };
                 pass("Fixed.Hierarchy", [&] {
+                    ID leaf = tiled ? kerns.tileX : kerns.leaf;
                     if (tap)
-                        dispatch(kerns.leaf, {grid, levels[0], sources, interfaces}, p, groups());
+                        dispatch(leaf, {grid, levels[0], sources, interfaces}, p, groups());
                     else
-                        dispatch(tiled ? kerns.tileX : kerns.leaf, {grid, levels[0], sources}, p, groups());
+                        dispatch(leaf, {grid, levels[0], sources}, p, groups());
                     p[2] = phase;
                     for (int k = 1; k <= level; k++) {
                         p[1] = 1 << k;
