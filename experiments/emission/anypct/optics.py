@@ -12,7 +12,8 @@ from scipy.ndimage import distance_transform_cdt, sobel
 from audit import HERE
 from collect import H, PAD, W, tile_grid
 from registry import LIGHTS, PROFILES, RULES, TYPES, actor
-from lighting import FAR_KEYS, emission_weight
+from lighting import emission_weight
+from response import Response, box_rect, lamp_fields
 from surfaces import field
 
 sys.path.insert(1, str(HERE.parent / "fixedgi"))
@@ -25,7 +26,6 @@ HEIGHT = H + 2 * PAD
 WIDTH = W + 2 * PAD
 COLUMNS = np.arange(WIDTH) - PAD
 WORLD_Y = np.arange(HEIGHT)[:, None] + 0.5 - PAD
-POWER = np.array([0.22, 0.57, 0.21], "f4")
 
 
 def interfaces(bodies, solid):
@@ -117,14 +117,18 @@ class Adapter:
             self.fields[p["id"]] = field(p)  # reuse the existing 32×32 periodic HRT, not a screen-space texture
             self.relief[p["id"]] = p["relief"]
             self.surface[self.tile == k] = p["id"]
-        self.emit_ids = {k: np.flatnonzero(self.owners == k) for k, p in PROFILES.items() if p.radiant > 0}
-        self.emit_ids["Fg"] = np.flatnonzero(self.tile == "Fg")
-        self.emit_ids = {k: i for k, i in self.emit_ids.items() if len(i)}
+        self.response = Response(registry, self.fields)
+        self.surface = np.maximum(self.surface, self.response.base)
+        self.beam = self.owners == "LightBeam"
+        self.crystal = self.tile == "Fg"
+        self.alt = self.tile == "FG"
+        self.summit = self.tile == "Fi"
 
-    def normals(self, f, ids, fg, bg):
+    def normals(self, f, ids, fg, bg, boxes, snow):
         # Normals are needed only at visible authored receivers. The parent
         # tile silhouette, not a passing actor's outline, determines the bevel.
         surface = self.surface[ids]
+        surface[snow] = TYPES["F3"]["id"]
         # Use the underlying grid to complete derivatives across a passing
         # sprite, but do not transfer its relief to that sprite.
         substrate = np.where(fg[VIEW] != 0, self.grid_surface[0, fg[VIEW]], self.grid_surface[1, bg[VIEW]])
@@ -136,8 +140,28 @@ class Adapter:
                 dist = distance_transform_cdt(grid != 0, metric="taxicab")[VIEW]
                 d[use] = np.where(dist[use] < 0, 4, dist[use])
         d[(surface != 0) & (d == 0)] = 3
+        u, v = (X + f.origin[0]) % 32, (Y + f.origin[1]) % 32
+        for b in boxes:
+            # A moving tile is a carrier, not a window on a world-space
+            # texture. Use the box's local coordinates even at the crop edge.
+            area = box_rect(b)
+            owned = (self.owners[ids[area]] == b["owner"]) & (surface[area] != 0)
+            if not owned.any():
+                continue
+            # Carry the macro bevel too. Sampling the distance transform of
+            # the wall BEHIND a falling block makes its shape change in flight.
+            material = np.unique(surface[area][owned])
+            if len(material) == 1:
+                hidden = surface[area] == 0
+                substrate[area][hidden] = material[0]
+                owned |= hidden
+            x = X[area][owned] - b["x"]
+            y = Y[area][owned] - b["y"]
+            u[area][owned] = x % 32
+            v[area][owned] = y % 32
+            d[area][owned] = np.minimum.reduce((x + 1, y + 1, b["w"] - x, b["h"] - y))
         z = np.clip((d - 0.45) / 3.4, 0, 1)
-        tex = self.fields[substrate, (Y + f.origin[1]) % 32, (X + f.origin[0]) % 32]
+        tex = self.fields[substrate, v, u]
         height = np.clip(self.relief[substrate] * (0.14 + 0.64 * z * z * (3 - 2 * z))
                          + 0.4 * (tex[..., 0].astype("f4") - 128) / 255, 0, 1)
         nx, ny = (-sobel(height, axis=i, mode="nearest") * (3.8 / 8) for i in (1, 0))
@@ -149,56 +173,23 @@ class Adapter:
         f.normal[..., 3] = tex[..., 1]
         f.normal[surface == 0] = (128, 128, 0, 191)
 
-    def emission(self, ids, art, back, rec, opened):
-        """Visible E restricted to identified sprites, plus authored far-layer keys."""
-        e = np.zeros((H, W, 3), "f4")
-        for kind, keys in self.emit_ids.items():
-            mask = np.isin(ids, keys, kind="table")
-            if not mask.any():
-                continue
-            profile = PROFILES[kind]
-            weight = emission_weight(kind, art[mask])
-            e[mask] = weight[:, None] * np.asarray(profile.color, "f4") * profile.radiant
-        far = FAR_KEYS.get(rec["geometry"]["sid"])
-        if far and opened.any():
-            kind, colors = far
-            p = PROFILES[kind]
-            for rgb, intensity in colors.items():
-                match = opened & np.all(back[..., :3] == rgb, axis=-1)
-                e[match] += ((1 - art[match, 3:4] / 255) * np.array(p.color) * intensity * p.radiant)
-        return e
-
-    @staticmethod
-    def sources(f, rec, solid):
-        """Q is projected from live VertexLights. Bloom is evidence only, not a second lamp."""
-        unresolved = []
-        for s in rec["sources"]:
-            if s["kind"] != "vertex":
-                continue
-            profile = PROFILES.get(s["owner"])
-            tint = np.array([(s["rgba"] >> (8 * i)) & 255 for i in range(3)], "f4") / 255
-            if profile:
-                tint *= profile.color
-            # A deliberately identified fallback for a light without a profile.
-            power = (profile.power if profile else s["end"] * 0.5) * LIGHTS["lampScale"] * s["alpha"]
-            radius = max(2.0, min(6.0, profile.radius if profile else s["start"] / 6))
-            x, y = s["x"] + PAD, s["y"] + PAD
-            x0, x1 = max(0, int(x - radius)), min(WIDTH, int(x + radius + 1))
-            y0, y1 = max(0, int(y - radius)), min(HEIGHT, int(y + radius + 1))
-            if x0 >= x1 or y0 >= y1:
-                unresolved.append([s["id"], "halo"])
-                continue
-            dy, dx = np.ogrid[y0:y1, x0:x1]
-            weight = np.maximum(0, 1 - ((dx + 0.5 - x)**2 + (dy + 0.5 - y)**2) / radius**2)
-            crop = np.s_[y0:y1, x0:x1]
-            weight[solid[crop]] = 0
-            norm = weight.sum()
-            if norm <= 0:
-                unresolved.append([s["id"], "solid"])
-                continue
-            f.body[crop] += (weight * (2 * np.pi * power / norm))[..., None] * tint
-        f.excitation[:] = f.body @ POWER
-        return unresolved
+    def intrinsic(self, f, world, art, glow):
+        crystal, alt = self.crystal[world], self.alt[world]
+        if crystal.any():
+            color = np.asarray(PROFILES["Fg"].color, "f4") * PROFILES["Fg"].radiant
+            glow[crystal] = emission_weight("Fg", art[crystal])[:, None] * color
+        if alt.any():
+            # The moving variant is tinted by the sprite animation. Its
+            # bright facets cannot be found with the static 6A palette key.
+            rgb = art[alt, :3].astype("f4")
+            peak = np.clip((rgb[:, 1] - 128) / 108, 0, 1)
+            glow[alt] = peak[:, None] * [0.46, 0.67, 0.91]
+        mineral = (crystal | alt) & (f.transmission[VIEW] >= 0)
+        f.emission[VIEW][mineral] += glow[mineral] * LIGHTS["crystal"]
+        beam = self.beam[world]
+        if beam.any():
+            spec = PROFILES["LightBeam"]
+            glow[beam] = emission_weight("LightBeam", art[beam])[:, None] * np.asarray(spec.color) * spec.radiant
 
     def make(self, page, rec, planes):
         f = Frame("s-" + str(rec["serial"]), PAD, 40, (rec["x"], rec["y"]))
@@ -208,10 +199,7 @@ class Adapter:
         world, sky_id, front = planes[3:6].view("<u4").reshape(3, H, W)
         ids = np.where((world > 0) | (art[..., 3] >= 16), world, sky_id)
         fg, bg = tile_grid(rec, "fg"), tile_grid(rec, "bg")
-        moving = np.zeros(fg.shape, bool)
-        for box in g["moving"]:
-            x, y = box["x"] + PAD, box["y"] + PAD
-            moving[max(0, y):max(0, y + box["h"]), max(0, x):max(0, x + box["w"])] = True
+        moving, dream = self.response.geometry(rec, art, world, fg)
         solid = (fg != 0) | moving
         host = fg.copy()
         host[moving & (host == 0)] = 255  # non-tile collision proxy
@@ -222,7 +210,7 @@ class Adapter:
         f.host[:] = host
         surface = np.zeros(fg.shape, bool)
         surface[VIEW] = self.actor[world]
-        opening = ~(solid | (bg != 0) | surface)
+        opening = ~(solid | (bg != 0) | surface | dream)
         f.transmission[solid] = self.trans[host[solid]]
         f.skin[:] = self.skin[host]
         f.albedo[solid] = self.rho[host[solid]]
@@ -230,7 +218,13 @@ class Adapter:
         f.extinction[surface & ~solid] = 0.60
         f.opening[:] = opening
         f.directed[:] = f.opening
-        self.normals(f, world, fg, bg)
+        # The Fi atlas mixes summit rock and its snow cap. Restrict the two
+        # exact snow keys to that binding, never infer from white screen pixels.
+        snow = self.summit[world] & (art[..., 2] == 255) & (art[..., 1] >= 194)
+        cap = snow & solid[VIEW]
+        f.albedo[VIEW][cap] = self.rho[ord("3")]
+        f.transmission[VIEW][cap] = self.trans[ord("3")]
+        self.normals(f, world, fg, bg, g["moving"], snow)
         optical, f.interfaces, crest = interfaces(g["bodies"], solid)
         wet = (optical.material != 0) & ~surface
         f.extinction[wet] = (0.021, 0.0095, 0.0063)
@@ -238,12 +232,13 @@ class Adapter:
         sky = LIGHTS[RULES["sky"][page["chapter"]]]
         gain = max(0.0, 1.0 - g["darkness"]) if not g["DarkRoom"] else 0.0
         f.set_sky(np.asarray(sky["dome"]) * gain, sky["toward"], np.asarray(sky["key"]) * gain)
-        skipped = self.sources(f, rec, solid)
-        glow = self.emission(world, art, back, rec, opening[VIEW])
-        # Existing crystal palette is also a boundary source. Other surface
-        # masks are strictly E; their measured lights already supply Q.
-        crystal = self.tile[world] == "Fg"
-        f.emission[VIEW][crystal] = glow[crystal] * LIGHTS["crystal"]
+        self.response.mediums(f, rec, world, surface, solid, dream, wet)
+        self.response.rear_field(f, bg, solid, surface, wet, gain)
+        self.response.backdrop(f, sky_id, back, gain)
+        rear = f.emission[VIEW].copy()
+        glow, skipped, active = lamp_fields(f, rec, art, world, self.response, solid, surface)
+        self.response.details(f, art, back, world, glow, opening[VIEW], dream, rec)
+        self.intrinsic(f, world, art, glow)
         optical.owner = optical.material[VIEW]
         optical.water = optical.owner != 0
         optical.solid = solid[VIEW]
@@ -261,7 +256,7 @@ class Adapter:
         f.camera = camera_layers(Camera, optical, det)
         # Bind diagnostic views to the same inputs sent to the GPU.
         f.diag = SimpleNamespace(e=glow, ids=ids, world=world, back=sky_id, front=front,
-                                 skipped=skipped, dry=dry, wet=optical.water,
+                                 skipped=skipped, active=active, rear=rear, dry=dry, wet=optical.water,
                                  terrain=np.where(fg[VIEW] > 0, self.tile_mid[0, fg[VIEW]], self.tile_mid[1, bg[VIEW]]),
                                  actor=self.actors[world], solid=solid[VIEW], moving=moving[VIEW],
                                  unknown=self.unknown[ids], crest=crest, skyGain=gain, alpha=art[..., 3])

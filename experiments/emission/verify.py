@@ -17,6 +17,7 @@ from PIL import Image
 import bake
 import display
 import package_fields
+import surfaces
 from reference import compare
 from wall_test import wall_cases
 
@@ -30,7 +31,7 @@ def check_masks(root, db):
             assert png.mode == "L" and png.size == (mask["width"], mask["height"])
             assert list(png.tobytes()) == mask["pixels"]
     for p in db["materials"]:
-        with Image.open(tex / (p["key"] + "-HRT.png")) as png:
+        with Image.open(tex / surfaces.texture_file(p)) as png:
             assert png.mode == "RGBA" and png.size == (32, 32)
             pixels = np.array(png)
             assert np.min(pixels[..., 3]) == 255 and np.ptp(pixels[..., 0]) > 0

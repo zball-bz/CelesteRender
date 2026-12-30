@@ -117,7 +117,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=True)
     for p in profiles:
         # Export data as RGBA8 so V1 can also load the numerical resources as HRT.
-        Image.fromarray(textures[p["id"]]).save(directory / (p["key"] + "-HRT.png"))
+        Image.fromarray(textures[p["id"]]).save(directory / surfaces.texture_file(p))
     write_json(directory / "surfaces.json", profiles)
     props = {k: vars(v) for k, v in lighting.PROFILES.items()}
     far = {

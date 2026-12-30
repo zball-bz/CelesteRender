@@ -175,6 +175,10 @@ def collect(game):
     if load(folder / "end.json")["frames"] != validation["survey"]["frames"]:
         raise ValueError("Validation refers to a different survey")
     assets = load(folder / "assets.json")
+    booster_paths = {str(a["id"]): "red" if "/boosterRed" in a["path"] else "green"
+                     for a in assets if a["layer"] == "world" and a["owner"] == "Booster"
+                     and a["path"].startswith("game/objects/booster/booster")}
+    booster_evidence = {}
     paths = tiles(game, validation)
     CACHE.mkdir(parents=True, exist_ok=True)
     records = iter(reports(folder))
@@ -194,6 +198,15 @@ def collect(game):
                     summarize(rec, row, info, stream, assets)
                     rec = next(records, None)
             samples = info.pop("shots")
+            # Use stable instance IDs across the entire route. Off-screen
+            # lights and cropped black sprite outlines cannot tell red from
+            # green. Frames with both variants are not identifying evidence.
+            for s in samples:
+                variants = {booster_paths[k] for k in s["draws"] if k in booster_paths}
+                if len(variants) == 1:
+                    for item in s["instances"]:
+                        if item["kind"] == "Booster" and item["sprites"]:
+                            booster_evidence.setdefault(item["id"], set()).update(variants)
             del info["active"], info["lightScore"]
             if not samples or len(samples) != info["samples"]:
                 raise ValueError(f"Incomplete review: {meta['id']}")
@@ -212,6 +225,8 @@ def collect(game):
     if rec or next(route, None) is not None or sum(s["samples"] for s in pages) != validation["sampled"]:
         raise ValueError("Incomplete report stream")
     record = registry(assets, paths, objects, sources, used_tiles)
+    record["boosterVariants"] = {str(uid): next(iter(observed)) for uid, observed in booster_evidence.items()
+                                 if len(observed) == 1}
     raw = {}
     for name in ("frames.bin", "frames.jsonl.gz", "timeline.tsv", "assets.json"):
         with (folder / name).open("rb") as input_data:

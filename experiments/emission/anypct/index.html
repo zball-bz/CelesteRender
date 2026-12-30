@@ -37,7 +37,7 @@
         <div id="chapters" class="chapters"></div>
         <div class="between"><select id="roomFilter" aria-label="房间筛选">
           <option value="">全部访问</option><option value="world">只看关卡</option><option value="risk">暗部候选</option>
-          <option value="tile">缺 HRT</option><option value="wet">水体入镜</option>
+          <option value="baseline" hidden>复查旧版暗部</option><option value="tile">缺 HRT</option><option value="wet">水体入镜</option>
           <option value="again">重复进入</option><option value="todo">未审阅</option>
           <option value="flag">已标记</option><option value="done">已核验</option>
         </select><span id="roomCount" class="minor"></span></div>
@@ -107,7 +107,8 @@
   <dialog id="guide">
     <div class="between"><h2>审阅说明</h2><form method="dialog"><button>关闭</button></form></div>
     <p>这是采样审阅台，不是成片。原画来自最终画面，GI 来自同一更新的未打光层，以 Vulkan PS-RHRC 和 HDR 相机重算。未套用原生缩放、HUD、擦除、前景混合与最终调色，特殊过场可能完全不同。幕间只提供原图。</p>
-    <p>原图右侧的诊断层使用 320×180 世界视口。ID 是逐层最后命中的可追溯精灵，不是最终可见性真值。透明混合、独立渲染目标和三角网格要结合提交列表与水域检查。遮挡使用瓦片和活动碰撞框，天空用几何开口与实验天空参数。</p>
+    <p>原图右侧的诊断层使用 320×180 世界视口。ID 是逐层最后命中的可追溯精灵，不是最终可见性真值。透明混合、独立渲染目标和三角网格要结合提交列表与水域检查。遮挡使用瓦片和活动碰撞框，背面入射与真实天空开口分开处理。</p>
+    <p>有已校验旧版时，按 B 切换左侧同帧 GI。琥珀色短线表示旧版暗部候选，红线是本次候选。光源点的紫色方框是移动后的实际投光位置；原始位置和推断位置分列在「实体与光源」。</p>
     <p>通常每 8 个实际输入步采样，菜单每 24 步；房间、转场、调色、会话标志等改变会加样。播放依输入步差，以 60 Hz 为时间基准，不插帧。红线是暗部风险，绿色是状态事件。点击锁定资产，青绿色标出掩码；打开光源点后，青色圈是 VertexLight，金色十字是 BloomPoint。</p>
     <p>问题、房间批注及修复前基准保存在当前浏览器的本地存储。请导出 JSON 备份或跨浏览器转移。基准引用同一采集包里的旧版本，不捏造修复后图像。</p>
     <div class="keys"><span><kbd>Space</kbd> 播放 / 暂停</span><span><kbd>←</kbd> <kbd>→</kbd> 前后采样</span>

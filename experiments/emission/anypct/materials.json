@@ -1,0 +1,86 @@
+{
+  "rho": {
+    "Fd": [0.42,0.35,0.5],
+    "F6": [0.38,0.35,0.44],
+    "Fi": [0.46,0.37,0.48],
+    "Fc": [0.36,0.51,0.63],
+    "Fa": [0.46,0.33,0.28],
+    "Fl": [0.55,0.34,0.24],
+    "FG": [0.48,0.33,0.59]
+  },
+  "skin": {
+    "F5": 5.2,
+    "F9": 5.6,
+    "Fd": 6.7,
+    "Fe": 6.1,
+    "Fc": 4.6,
+    "Fi": 9.3,
+    "Fj": 10.4,
+    "FG": 9.1
+  },
+  "rear": {
+    "B2": {"diffuse":[0.25,0.35,0.55],"pattern":"mortar"},
+    "B3": {"diffuse":[0.32,0.43,0.62],"pattern":"mortar"},
+    "B4": {"diffuse":[0.64,0.51,0.53],"pattern":"board"},
+    "B5": {"diffuse":[0.49,0.45,0.56],"pattern":"mortar"},
+    "B7": {"diffuse":[0.27,0.56,0.82],"pattern":"pool"},
+    "B8": {"diffuse":[0.27,0.21,0.42],"pattern":"inset"},
+    "B9": {"diffuse":[0.3,0.11,0.36],"pattern":"inset"},
+    "Bc": {"diffuse":[0.5,0.35,0.61],"pattern":"snow"}
+  },
+  "backdrops": [
+    {"match":"game/bgs/(00|01|03)/bg[01]$","label":"远山与天际线","pass":0.93,"gain":0.38},
+    {"match":"game/bgs/(00|01|03)/bg[23]b?$","label":"城市近景与林冠","pass":0.78,"gain":0.53},
+    {"match":"game/bgs/02/stars/","label":"梦境星点","pass":1.0,"gain":1.16},
+    {"match":"game/bgs/04/bg[01]$","label":"日落天光","pass":0.96,"gain":0.69},
+    {"match":"game/bgs/(04|07/04)/bgc","label":"山脊云层","pass":0.75,"gain":0.47},
+    {"match":"game/bgs/05/temple/bg","label":"神庙远景","pass":0.68,"gain":0.44},
+    {"match":"game/bgs/05/mirror/bg","label":"镜中远景","pass":0.71,"gain":0.61},
+    {"match":"game/bgs/06/(plateau/)?bg","label":"晶谷远山","pass":0.86,"gain":0.45},
+    {"match":"game/bgs/07/07/bg","label":"山顶云海","pass":0.93,"gain":1.39},
+    {"match":"game/bgs/07/bg0$","label":"山顶晨光","pass":1.0,"gain":0.94},
+    {"match":"game/bgs/07/0[0-3]/bg","label":"山顶映景","pass":0.86,"gain":0.62}
+  ],
+  "lights": {
+    "pickup": {"owners":["Key","Cassette","StrawberrySeed"],"color":[1,0.8,0.44],"radiant":1.12,"power":20,"reach":48,"radius":4,"mask":"jewel"},
+    "touch": {"owners":["TouchSwitch"],"color":[0.56,0.84,1],"radiant":1.25,"power":17,"reach":34,"radius":3.2,"mask":"icon"},
+    "clutterSwitch": {"owners":["ClutterSwitch"],"color":[0.68,1,1],"radiant":1.06,"power":24,"reach":60,"radius":3.4,"mask":"icon"},
+    "focus": {"owners":["Lookout","Payphone","TheoPhone"],"color":[0.57,0.82,1],"radiant":0.68,"power":9,"reach":38,"radius":2.8,"mask":"screen"},
+    "aura": {"owners":["NPC03_Oshiro_Cluttter","NPC03_Oshiro_Suite","NPC03_Oshiro_Hallway1","NPC03_Oshiro_Hallway2","NPC03_Oshiro_Breakdown","NPC03_Theo_Escaping","NPC05_Theo_Entrance","NPC06_Theo_Plateau"],"color":[1,0.86,0.78],"radiant":0,"power":19,"reach":58,"radius":5.2},
+    "dream": {"owners":["BadelineDummy","BadelineBoost","FinalBoss"],"color":[0.91,0.43,1],"radiant":0.8,"power":35,"reach":64,"radius":4.8,"mask":"dream"},
+    "crystalCarry": {"owners":["TheoCrystal"],"color":[0.47,0.82,1],"radiant":0.96,"power":35,"reach":65,"radius":6,"mask":"jewel"},
+    "angry": {"owners":["AngryOshiro"],"color":[1,0.3,0.27],"radiant":0.94,"power":28,"reach":68,"radius":5.4,"mask":"red"},
+    "feather": {"owners":["FlyFeather"],"color":[1,0.8,0.34],"radiant":1.36,"power":25,"reach":49,"radius":4.2,"mask":"yellow"},
+    "bumper": {"owners":["Bumper"],"color":[0.28,1,0.93],"radiant":0.99,"power":29,"reach":36,"radius":4,"mask":"cyan"},
+    "heart": {"owners":["HeartGem"],"color":[1,0.78,0.81],"radiant":1.33,"power":42,"reach":64,"radius":5,"mask":"jewel"},
+    "portal": {"owners":["TemplePortalTorch"],"color":[0.52,1,0.96],"radiant":1.75,"power":72,"reach":120,"radius":5,"mask":"cyan"},
+    "fire": {"owners":["Bonfire"],"color":[1,0.46,0.17],"radiant":1.68,"power":53,"reach":72,"radius":5,"mask":"fire"},
+    "transient": {"owners":["StrawberryPoints"],"color":[1,0.72,0.58],"radiant":0,"power":6,"reach":26,"radius":2},
+    "street": {"owners":["Lamp"],"color":[1,0.9,0.64],"radiant":1.34,"power":26,"reach":54,"radius":3.5,"mask":"screen"}
+  },
+  "coatings": [
+    {"key":"carpet","match":"3-resort/carpet","surface":"Fh","rough":0.94,"label":"短绒地毯"},
+    {"key":"wood","match":"3-resort/(?:bookshelf|storageshelf|hangshelf|cabinet|bed|chair|piano|table|roof|bridge|brokenbox|grandfather_clock|granfather_clock)","surface":"F9","rough":0.6,"label":"木作与木制家具"},
+    {"key":"curtain","match":"3-resort/curtain","surface":"Fh","rough":0.84,"label":"帘布"},
+    {"key":"boardGap","match":"3-resort/bgtilehole","surface":"B4","rough":0.76,"label":"旅馆 · 墙板缺口"},
+    {"key":"glass","match":"(?:3-resort|2-oldsite|1-forsakencity)/window","rough":0.22,"label":"窗框与透光玻璃"},
+    {"key":"chandelier","match":"3-resort/chandelier","surface":"F4","rough":0.3,"label":"吊灯 · 金属与灯芯"},
+    {"key":"shard","match":"5-temple(?:-dark)?/bg_mirror","rough":0.16,"label":"旧镜片 · 釉面"},
+    {"key":"templeInlay","match":"5-temple(?:-dark)?/(?:Mosaic|bg_symbols|bg_tile)","surface":"B8","rough":0.36,"label":"神庙 · 镶嵌石"},
+    {"key":"templeCarving","match":"5-temple(?:-dark)?/(?:hole|column|collumn|statue|broken_arch|rubble)","surface":"Fd","rough":0.69,"label":"神庙 · 雕像与残墙"},
+    {"key":"vine","match":"(?:5-temple(?:-dark)?|6-reflection)/(?:vine|moss|grass|top_vine|long_grass|short_grass|big_vine)","surface":"Fh","rough":0.78,"label":"苔藓与藤叶"},
+    {"key":"crystal","match":"6-reflection/(?:crystal|big_crystal|bulb_plant)","surface":"Fg","rough":0.34,"label":"倒影 · 晶簇与晶芽"},
+    {"key":"cliff","match":"4-cliffside/bg_","surface":"B6","rough":0.78,"label":"山脊 · 远景岩面"},
+    {"key":"cirrus","match":"7-summit/cloud","rough":0.92,"label":"山顶 · 薄云"}
+  ],
+  "objects": [
+    {"key":"glassHazard","owners":["CrystalStaticSpinner"],"rough":0.29,"ext":0.024,"rho":[0.66,0.64,0.81],"label":"水晶刺"},
+    {"key":"dust","owners":["DustStaticSpinner","DustTrackSpinner","DustRotateSpinner"],"rough":0.96,"ext":0.11,"rho":[0.16,0.08,0.13],"label":"尘团"},
+    {"key":"clutter","owners":["ClutterBlock","ClutterBlockBase","ClutterCabinet","ClutterDoor"],"rough":0.81,"skin":5,"rho":[0.49,0.31,0.42],"label":"旅馆 · 杂物与柜体"},
+    {"key":"mechanism","owners":["SwapBlock","SwitchGate","MoveBlock","TempleGate","CrushBlock","TempleCrackedBlock","DashSwitch","LockBlock","CrumblePlatform","ZipMover"],"rough":0.49,"skin":3.4,"rho":[0.42,0.43,0.52],"label":"可动机关"},
+    {"key":"cloud","owners":["Cloud","SummitCloud"],"rough":0.93,"ext":0.026,"rho":[0.82,0.82,0.91],"label":"云平台"},
+    {"key":"metal","owners":["Spikes","TriggerSpikes","BladeTrackSpinner","BladeRotateSpinner","Spring","Gondola"],"rough":0.34,"ext":0.026,"rho":[0.44,0.43,0.57],"label":"机械金属"},
+    {"key":"plank","owners":["JumpthruPlatform","MovingPlatform","SinkingPlatform","BridgeTile"],"rough":0.68,"ext":0.041,"rho":[0.47,0.34,0.27],"label":"木质平台"},
+    {"key":"dreamBlock","owners":["DreamBlock"],"rough":0.32,"ext":[0.041,0.025,0.017],"rho":[0.14,0.19,0.38],"label":"梦境界面"}
+  ]
+}

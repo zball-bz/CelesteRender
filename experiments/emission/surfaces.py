@@ -172,6 +172,41 @@ def field(profile):
         mortar = (y % 8 == 0) | ((x + 8 * (y // 8)) % 16 == 0)
         h = 0.14 + 0.19 * coarse + 0.13 * fine - 0.74 * mortar
         r = 0.23 * mortar - 0.08 * coarse
+    elif group == "ashlar":
+        # Dressed blocks are broader than the existing brick pattern.
+        stagger = (x + 8 * (y // 16)) % 16
+        rebate = (stagger == 0) | (y % 16 == 0)
+        bevel = (stagger == 1) | (stagger == 15) | np.isin(y % 16, (1, 15))
+        h = 0.23 * coarse + 0.12 * fine - 0.53 * rebate - 0.14 * bevel
+        r = 0.08 * fine + 0.11 * rebate
+    elif group == "temple":
+        # A shallow inset; the normal should not masquerade as carved lighting.
+        edge = np.minimum(np.abs(x % 16 - 7.5), np.abs(y % 16 - 7.5))
+        inset = np.maximum(np.abs(x % 16 - 7.5), np.abs(y % 16 - 7.5))
+        h = 0.12 * coarse + 0.08 * fine - 0.48 * (inset == 7.5) + 0.24 * (inset == 5.5)
+        h += 0.14 * ((edge == 2.5) & (inset < 5.5))
+        r = 0.10 * coarse + 0.08 * (inset == 7.5)
+    elif group == "ceramic":
+        joint = ((x % 8) == 0) | ((y % 8) == 0)
+        h = 0.035 * fine + 0.09 * coarse - 0.64 * joint
+        r = 0.38 * joint + 0.04 * fine
+    elif group == "summit":
+        seam = wave(3*x + y + 1.5 * wave(x + 2*y))
+        h = 0.28 * coarse + 0.11 * fine + 0.15 * seam - 0.24 * (seam < -0.91)
+        r = -0.09 * h + 0.07 * fine
+    elif group == "trim":
+        rim = np.isin(y % 16, (0, 1, 14, 15))
+        h = np.where(rim, 0.23 * coarse, 0.25 * wave(7*y + 1.9 * wave(x)) + 0.12 * coarse)
+        h += 0.12 * fine - 0.34 * np.isin(y % 16, (2, 13))
+        r = 0.19 * rim + 0.03 * coarse - 0.09 * h
+    elif group == "straw":
+        stalk = wave(9*x + 2*y + 2.8 * wave(y-x))
+        h = 0.3 * stalk + 0.25 * coarse + 0.12 * fine
+        r = 0.04 * fine - 0.07 * stalk
+    elif group == "vein":
+        facet = np.minimum(abs(wave(x + 2*y)), abs(wave(3*x - y + 1.7 * wave(x+y))))
+        h = 0.57 * facet - 0.23 + 0.09 * coarse + 0.06 * fine
+        r = -0.18 * h + 0.05 * fine
     elif group == "basalt":
         cracks = abs(wave(2 * x + y + 3 * wave(2 * y - x))) < 0.14
         h = 0.27 * coarse + 0.24 * fine - 0.41 * cracks
@@ -190,6 +225,12 @@ def field(profile):
     return np.rint(
         np.stack([128 + np.clip(h, -1, 1) * 116, 255 * rough, 255 * through, np.full_like(h, 255)], axis=-1)
     ).astype("u1")
+
+
+def texture_file(p):
+    # Fg (world crystal) and FG (moving crystal) are distinct map codes.
+    # Never overwrite the legacy Fg texture on case-insensitive filesystems.
+    return p.get("asset", p["key"]) + "-HRT.png"
 
 
 def apply_fields(planes, origin, textures):

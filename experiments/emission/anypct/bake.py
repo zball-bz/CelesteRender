@@ -18,12 +18,14 @@ from gi_runtime import EXE, run_hdr
 
 # Display planes only. The two ID bytes are always lossless, never an RGB match.
 PANELS = ["reference", "gi", "unlit", "back", "normal", "hrt", "emission", "power",
-          "direct", "bounce", "refraction", "geometry", "worldId", "backId", "frontId", "tileId"]
+          "direct", "bounce", "refraction", "geometry", "worldId", "backId", "frontId", "tileId",
+          "rear", "lamps", "surfaces", "albedo"]
 
 
 def hashes():
     kernels = EXE.parents[2] / "kernels"
-    paths = [HERE / name for name in ("bake.py", "optics.py", "collect.py", "registry.py", "rules.json")]
+    paths = [HERE / name for name in ("bake.py", "optics.py", "collect.py", "registry.py", "rules.json",
+                                      "materials.json", "response.py")]
     paths += [HERE.parent / name for name in ("surfaces.py", "surfaces.json", "lighting.py", "flatlight/sources.json")]
     paths += [HERE.parent / "fixedgi" / name for name in ("material.py", "water_view.py", "gi_runtime.py", "projection.py")]
     paths += [EXE, *sorted(kernels.rglob("*.spv")), *sorted(EXE.parent.glob("*.dll"))]
@@ -75,6 +77,7 @@ def atlas(data, result):
         display(direct), display(bounce), display(flux[..., None] * [0.25, 1.6, 2.3]), geometry,
         rgb_id(d.world, d.alpha), rgb_id(d.back, d.moving * 255), rgb_id(d.front, d.crest * 255),
         rgb_id(d.terrain, d.solid * 255),
+        display(d.rear), display(f.body[VIEW]), display(f.emission[VIEW] - d.rear), u8(f.albedo[VIEW]),
     ]
     old, new = luma(orig), luma(screen.srgb)
     # Flag candidates, not proof. Ignore HUD corner and pixels already dark
@@ -91,8 +94,12 @@ def atlas(data, result):
                    direct=round(float(direct.mean()), 6), bounce=round(float(bounce.mean()), 6),
                    flux=round(float(flux.sum()), 6), peak=round(float(flux.max()), 6),
                    marked=int(have.sum()), unknown=int((have & d.unknown).sum()),
-                   untagged=int(((d.world == 0) & (d.alpha >= 16)).sum()), skipped=d.skipped)
-    strip = np.stack(pictures).reshape(4, 4, H, W, 3).transpose(0, 2, 1, 3, 4).reshape(H * 4, W * 4, 3)
+                   untagged=int(((d.world == 0) & (d.alpha >= 16)).sum()), skipped=d.skipped,
+                   casts=d.active, rear=round(float(d.rear.mean()), 6),
+                   highlights=int(np.count_nonzero(new >= 248)))
+    if len(pictures) != len(PANELS) or len(pictures) % 4:
+        raise ValueError("Panel layout mismatch")
+    strip = np.stack(pictures).reshape(-1, 4, H, W, 3).transpose(0, 2, 1, 3, 4).reshape(-1, W * 4, 3)
     return strip, metrics
 
 

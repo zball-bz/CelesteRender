@@ -9,14 +9,29 @@ from xml.etree import ElementTree
 from audit import HERE, ROOT, load
 
 sys.path.insert(1, str(HERE.parent))
-from lighting import PROFILES
+from lighting import PROFILES as BASE_EMITTERS, Profile
 from surfaces import TYPES
 
 RULES = load(HERE / "rules.json")
+STAGE = load(HERE / "materials.json")
 LIGHTS = load(HERE.parent / "flatlight/sources.json")
+for section in ("rho", "skin"):
+    LIGHTS[section].update(STAGE[section])
+PROFILES = dict(BASE_EMITTERS)
+EMITTERS = {}
+for group, spec in STAGE["lights"].items():
+    for owner in spec["owners"]:
+        if owner in PROFILES:
+            raise ValueError("Duplicate light role: " + owner)
+        EMITTERS[owner] = spec
+        PROFILES[owner] = Profile(group, tuple(spec["color"]), spec["radiant"],
+                                  spec["power"], spec["reach"], spec["radius"])
+OBJECTS = {owner: obj for obj in STAGE["objects"] for owner in obj["owners"]}
+COATINGS = [(re.compile(pattern["match"], re.I), pattern) for pattern in STAGE["coatings"]]
+BACKDROPS = [(re.compile(rule["match"], re.I), rule) for rule in STAGE["backdrops"]]
 LAYERS = ("world", "back", "front")
 UNKNOWN = {"missing", "unknown", "target"}
-STATUSES = {"existing": "有实验参数", "protected": "保留原画", "optical": "有光学界面",
+STATUSES = {"existing": "有实验参数", "procedural": "程序材质 · 待验收", "protected": "保留原画", "optical": "有光学界面",
             "missing": "缺专用参数", "target": "动态渲染目标", "unknown": "未分类",
             "native": "原生特效 / UI", "auxiliary": "非表面"}
 
@@ -46,8 +61,11 @@ def tile_info(key, path):
     surface = TYPES.get(key)
     rho = LIGHTS["rho"].get(key, LIGHTS["rho"]["other"]) if key.startswith("F") else None
     tau = LIGHTS["latticeTransmission"] if key == "F4" else surface["trans"] if surface else None
-    return dict(key=key, label=surface["name"] if surface else path.split("/")[-1],
-                kind="tile", status="existing" if surface else "missing",
+    status = "missing"
+    if surface:
+        status = "procedural" if surface["id"] > 26 else "existing"
+    return dict(key=key, label=surface["name"] if surface else path.split("/")[-1], rear=STAGE["rear"].get(key),
+                skin=LIGHTS["skin"].get(key, surface["depth"] if surface else None), kind="tile", status=status,
                 priority=None if surface else "P1", path=path, hrt=surface, rho=rho, transmission=tau,
                 action="" if surface else "缺 H/R/T。先检查同族复用，按瓦片轮廓接缝和覆盖面积决定是否补微结构。")
 
@@ -77,8 +95,13 @@ def owner_info(kind, *, target=False):
     else:
         category, status, p = "object", "unknown", "P2"
         action = "核对物件身份和有效像素，优先绑定现有材质族。"
-    return dict(key=key, label=kind, kind=category, status=status, priority=p,
+    info = dict(key=key, label=kind, kind=category, status=status, priority=p,
                 action=RULES["notes"].get(kind, action), owner=kind)
+    if not target and kind in OBJECTS:
+        info.update(status="procedural", optical=OBJECTS[kind], kind="dynamic", priority=None, action="")
+    elif not target and kind in EMITTERS and not actor(kind):
+        info.update(status="procedural")
+    return info
 
 
 def classify(asset, by_path):
@@ -94,6 +117,14 @@ def classify(asset, by_path):
             key = layer + "/" + path
         else:
             key = layer + "/" + owner
+        if layer == "back":
+            # A StarsBG batch may contain both a flat fill and actual stars.
+            # Preserve separate material evidence for these two surfaces.
+            for pattern, rule in BACKDROPS:
+                if pattern.match(path):
+                    return dict(key=key if owner == "Parallax" else key + "/stars", label=path if owner == "Parallax"
+                                else rule["label"], kind="backdrop", status="procedural", priority=None,
+                                action="", plate=rule)
         return dict(key=key, label=path if owner == "Parallax" else owner, kind="backdrop",
                     status="missing", priority="P1" if layer == "back" else "P2",
                     action="按实际图层区分天空开口、远景自亮和受光背景。" if layer == "back" else
@@ -102,6 +133,10 @@ def classify(asset, by_path):
         # Atlas paths remain intact in the binding table. Only collapse the
         # two-digit animation suffix within a single decoration family.
         family = re.sub(r"\d{2,}$", "", path)
+        for match, coat in COATINGS:
+            if match.match(family.removeprefix("game/decals/")):
+                return dict(key="decal/" + family, label=family, kind="decal", status="procedural",
+                            priority=None, action="", optical=coat)
         return dict(key="decal/" + family, label=family, kind="decal", status="unknown", priority="P2",
                     action="区分贴花、窗户或发光装饰，先检查遮罩和发光需求。")
     return owner_info(owner or path)
@@ -127,11 +162,11 @@ def registry(assets, tile_paths, objects, sources, used_tiles):
     for i, k in enumerate(sorted(rows), 1):
         m = rows[k]
         m.update(id=i, rgb=rgb(k))
-        profile = PROFILES.get("Fg" if k == "Fg" else m.get("owner"))
+        profile = PROFILES.get("Fg" if k in ("Fg", "FG") else m.get("owner"))
         if profile and m["kind"] != "target":
             m["light"] = asdict(profile)
     for a in bindings:
         a["mid"] = rows[a["key"]]["id"]
     return dict(schema=RULES["schema"], statuses=STATUSES, materials=rows, assets=bindings,
                 tiles=tile_paths, emitters={k: asdict(v) for k, v in PROFILES.items()},
-                environment=RULES["sky"], opticalParameters=LIGHTS)
+                environment=RULES["sky"], opticalParameters=LIGHTS, lightRoles=STAGE["lights"])

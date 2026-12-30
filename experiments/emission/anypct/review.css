@@ -93,6 +93,7 @@ canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; 
 #markers { position: absolute; left: 7px; right: 7px; top: -2px; pointer-events: none }
 #markers i { position: absolute; background: var(--mint); width: 2px; height: 4px }
 #markers .risk { background: var(--red) }
+#markers .oldrisk { background: var(--amber); top: -4px; height: 3px }
 #frameJump { width: 74px; padding: 4px; background: var(--base); appearance: textfield }
 .facts { gap: 2px 16px; flex-wrap: wrap; padding: 10px 2px 12px; color: var(--dim); font-size: 12px }
 .facts strong { color: var(--fg); font: 13px var(--mono) }
@@ -136,6 +137,10 @@ textarea { width: 100%; resize: vertical; margin: 9px 0; min-height: 92px }
 .mrow code, .mrow small { font-size: 12px }
 .mrow .swatch { width: 13px; height: 13px }
 .mrow .usage { text-align: right }
+.textures { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 14px 0 }
+.texture { display: grid; gap: 4px; text-align: center; font-size: 12px }
+.texture img { image-rendering: pixelated; border-radius: 4px }
+.textures p { flex: 1 1 210px; font-size: 13px }
 .gloss { padding: 0 0 10px; color: var(--dim); font-size: 13px }
 .trackRows { overflow: auto; max-height: 370px }
 .trackRows .pillbox { gap: 4px; margin: 5px 0 }

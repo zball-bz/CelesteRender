@@ -24,5 +24,15 @@
   {"key":"B2","id":23,"pattern":"brick","name":"背景 · 砖墙","rough":0.66,"trans":1,"relief":0.67,"micro":0.25,"depth":3},
   {"key":"B3","id":24,"pattern":"brick","name":"背景 · 破砖","rough":0.74,"trans":1,"relief":0.72,"micro":0.29,"depth":3},
   {"key":"B4","id":25,"pattern":"grain","name":"背景 · 木墙","rough":0.54,"trans":1,"relief":0.52,"micro":0.2,"depth":3},
-  {"key":"Be","id":26,"pattern":"metal","name":"背景 · 告别","rough":0.59,"trans":1,"relief":0.62,"micro":0.19,"depth":3}
+  {"key":"Be","id":26,"pattern":"metal","name":"背景 · 告别","rough":0.59,"trans":1,"relief":0.62,"micro":0.19,"depth":3},
+  {"key":"Fd","id":27,"pattern":"temple","name":"神庙 · 刻纹石墙","rough":0.57,"trans":0,"relief":0.91,"micro":0.27,"depth":4.6},
+  {"key":"B8","id":28,"pattern":"temple","name":"背景 · 神庙浮雕","rough":0.68,"trans":1,"relief":0.57,"micro":0.18,"depth":3.1},
+  {"key":"F6","id":29,"pattern":"ashlar","name":"遗迹 · 切石","rough":0.77,"trans":0,"relief":0.96,"micro":0.23,"depth":3.2},
+  {"key":"Fi","id":30,"pattern":"summit","name":"山顶 · 雪线岩层","rough":0.66,"trans":0.015,"relief":1.06,"micro":0.27,"depth":4.2},
+  {"key":"B7","id":31,"pattern":"ceramic","name":"背景 · 泳池面砖","rough":0.34,"trans":1,"relief":0.54,"micro":0.15,"depth":3.6},
+  {"key":"Fc","id":32,"pattern":"ceramic","name":"泳池 · 湿釉砖沿","rough":0.27,"trans":0.025,"relief":0.78,"micro":0.21,"depth":3.9},
+  {"key":"B5","id":33,"pattern":"ashlar","name":"背景 · 旅馆石作","rough":0.76,"trans":1,"relief":0.62,"micro":0.21,"depth":2.8},
+  {"key":"Fa","id":34,"pattern":"trim","name":"旅馆 · 包边木梁","rough":0.5,"trans":0,"relief":0.83,"micro":0.24,"depth":2.8},
+  {"key":"Fl","id":35,"pattern":"straw","name":"山脊 · 枯草","rough":0.87,"trans":0.075,"relief":0.67,"micro":0.19,"depth":3.6},
+  {"key":"FG","id":36,"asset":"FG-alt","pattern":"vein","name":"倒影 · 活动晶岩","rough":0.32,"trans":0.14,"relief":0.98,"micro":0.26,"depth":5.4}
 ]

@@ -24,6 +24,7 @@ let db, page, line, sample, packet, version, noteKey;
 let notes = {}, filter = "", space = "room", pane = "problems", layout = "dual";
 let tick = 0, current = 0, request = 0, timer = 0, playing = false, showLights = false;
 let selected = 0, pinned = null, split = .5, assetFilter = "scene", assetQuery = "", activeIssue = -1;
+let control = null;
 const W = 320, H = 180, count = W * H;
 const views = {
   gi:["Vulkan GI",1,"PS-RHRC · 线性 HDR，未合成 HUD、前景、擦除和原生调色。"],
@@ -39,13 +40,17 @@ const views = {
   rough:["粗糙度 R",5,"已有 HRT 的粗糙度，缺少时使用中性代理。"],
   transmit:["透射 T",5,"墙体界面透射率，或介质单像素平均透射率。"],
   e:["自发光 E",6,"仅显示已标注的可见发光贡献，独立于外投光及天空。"],
-  q:["外投光 Q",7,"真实 VertexLight 的投光代理和晶岩边界源，不重复叠加 Bloom。"],
+  q:["外投光 Q",7,"背面入射、表面光与动态投光合计，不重复叠加 Bloom。"],
+  rear:["背面入射",16,"按背墙材料和远景区域注入输运的光；介质可阻挡它，不是直接给画面加亮。"],
+  lamps:["动态投光",17,"由光源状态、载体和发光范围决定；随行泡泡离开原位时光源一起移动。"],
+  surfaceQ:["表面外投光",18,"晶体、梦境边缘、玻璃等局部材料向外发射的部分。"],
+  rho:["反射与散射",19,"接口显示材料反射率，体积显示单次散射反照率。"],
   direct:["直射",8,"直接输运值，含折射分量。"],
   bounce:["漫反射",9,"实际间接光回读，与直射使用相同诊断映射。"],
   flux:["折射通量",10,"经实际水面界面折射的通量标量，不再叠加到直射。"],
   occlusion:["遮挡",11,"白：高遮挡；黑：无遮挡。含移动碰撞框和角色消光。"],
   moving:["移动遮挡代理",13,"已启用碰撞的活动实体包围盒，非精确美术轮廓。"],
-  open:["天空开口",11,"几何开口，不代表天空亮度。亮度另受暗室与章环境参数控制。"],
+  open:["天空开口",11,"几何开口乘以远景透过率。背墙入射不打开天空，强度另受暗室与环境参数控制。"],
   water:["水体与界面",11,"蓝：实测曲线内的水域。白：可以入射的界面首像素。"],
   original:["原版画面",0,"游戏最终帧，含 HUD、擦除、原生调色和缩放。"],
 };
@@ -133,7 +138,7 @@ const missing = m => ["missing","unknown","target"].includes(m.status);
 function imageLayer(key, previous=null) {
   const src = previous || packet;
   const p = previous ? 1 : views[key][1];
-  if ([0,1,2,3,4,6,7,8,9,10].includes(p)) {
+  if ([0,1,2,3,4,6,7,8,9,10,16,17,18,19].includes(p)) {
     layer.drawImage(src.image, p%4*W, Math.floor(p/4)*H, W,H,0,0,W,H);
     return;
   }
@@ -182,6 +187,12 @@ function pointMarks(ctx) {
     }
     ctx.stroke();
   }
+  for (const q of sample.metrics.casts || []) {
+    if (["follow","inferred","bloom"].includes(q.via)) {
+      ctx.strokeStyle = "#cf9dff";
+      ctx.strokeRect(Math.floor(q.x)-3.5, Math.floor(q.y)-3.5, 7, 7);
+    }
+  }
 }
 function draw() {
   if (!packet || !sample) return;
@@ -189,13 +200,14 @@ function draw() {
   const mode = native ? "single" : layout;
   $("pictures").className = mode;
   const left = $("leftView").value;
-  const leftTitle = left === "pinned" ? "留档 GI" : views[left][0];
-  const showOld = left === "pinned" && pinned;
+  const leftTitle = left === "pinned" ? "留档 GI" : left === "control" ? "基线 GI" : views[left][0];
+  const showOld = left === "control" ? control : left === "pinned" && pinned;
   const a = $("a").getContext("2d"), b = $("b").getContext("2d");
   if (mode !== "single") {
-    imageLayer(showOld ? "gi" : left === "pinned" ? "original" : left, showOld || null);
+    imageLayer(showOld ? "gi" : views[left] ? left : "original", showOld || null);
     a.drawImage(layer.canvas,0,0);
-    $("captionA").textContent = leftTitle + (showOld ? " · 留档基准" : left === "original" ? " · 含原生合成" : "");
+    $("captionA").textContent = leftTitle + (left === "control" ? " · " + db.summary.comparison.version.slice(0,8)
+      : showOld ? " · 留档基准" : left === "original" ? " · 含原生合成" : "");
   }
   imageLayer(key);
   b.drawImage(layer.canvas,0,0);
@@ -241,7 +253,11 @@ function inspectPixel(e, pick) {
 }
 
 
-function statusOf(key) { return notes[key]?.status || "todo"; }
+function statusOf(key) {
+  const mark = notes[key];
+  if (mark?.status === "done" && mark.checked !== version) return "todo";
+  return mark?.status || "todo";
+}
 const pageKey = p => `visit:${p.chapter}/${p.room}/${p.occurrence}`;
 function refKey(issue) { return "issue:" + issue.key; }
 function save() {
@@ -254,14 +270,16 @@ function progress() {
   $("progress").textContent = `已核验 ${v.filter(p => statusOf(pageKey(p)) === "done").length} / ${v.length} 段`;
 }
 function annotation(key, data) {
+  if (data.status) data.checked = version;
   notes[key] = {...notes[key], ...data, updated:new Date().toISOString()};
   save();
 }
 function noteForm(key) {
   const mark = notes[key] || {};
+  const stale = mark.status === "done" && mark.checked !== version;
   return `<div class="note" data-record="${esc(key)}"><div class="flex">
     ${Object.entries(labels).map(([code,label]) => `<button data-state="${code}" class="${statusOf(key) === code ? "active" : ""}">${label}</button>`).join("")}
-    <span class="minor">${mark.updated ? "上次记录 " + new Date(mark.updated).toLocaleString() : "修改自动保存到本浏览器"}</span>
+    <span class="minor">${stale ? "旧版本已核验，当前版本待复查 · " : ""}${mark.updated ? "上次记录 " + new Date(mark.updated).toLocaleString() : "修改自动保存到本浏览器"}</span>
     </div><textarea placeholder="记录需要补的材质、误判原因、修复方法或验收结论…" aria-label="批注">${esc(mark.text)}</textarea></div>`;
 }
 function backup() {
@@ -283,7 +301,7 @@ async function restore(file) {
       if (!accept.has(k)) continue;
       if (!n || (n.status && !Object.hasOwn(labels,n.status)) ||
           (n.text !== undefined && typeof n.text !== "string")) throw Error("无效的审阅项");
-      const mark = {text:n.text || "", status:n.status || "todo", updated:n.updated};
+      const mark = {text:n.text || "", status:n.status || "todo", updated:n.updated, checked:n.checked || data.version};
       const old = n.before;
       if (old && old.digest === db.digest && /^[0-9a-f]{16}$/.test(old.version) &&
           Number.isInteger(old.index) && Number.isInteger(old.id) && Number.isInteger(old.frame))
@@ -302,6 +320,7 @@ function filteredRooms() {
   return db.pages.filter(p => {
     if (filter && p.chapter !== filter || !search.get(p.id).includes(word)) return false;
     if (k === "risk") return p.riskSamples;
+    if (k === "baseline") return p.prior?.before;
     if (k === "tile") return p.issues.some(i => db.issues[i].kind === "tile");
     if (k === "wet") return p.wetSamples;
     if (k === "world") return p.chapter !== "UI";
@@ -320,7 +339,8 @@ function renderRooms(scroll=false) {
     const h = last !== p.chapter ? `<div class="sectionName">${p.chapter} · ${esc(db.areas[p.chapter])}</div>` : "";
     last = p.chapter;
     const title = pageNames.get(p.id);
-    const hint = p.riskSamples ? badge("P0") : p.wetSamples ? '<small class="good">水</small>' : "";
+    const hint = p.riskSamples ? badge("P0") : p.prior?.before ? '<small class="warn">复查</small>'
+      : p.wetSamples ? '<small class="good">水</small>' : "";
     return h + `<button data-page="${p.id}" class="roomItem ${page?.id === p.id ? "active" : ""}" title="${esc(title)} · ${p.rawStart}–${p.rawEnd}">
       <span class="num">${pad(p.ordinal+1,3)}</span><span class="name">${esc(title)}</span>${hint}
       <span class="status ${status}" aria-label="${labels[status]}"></span></button>`;
@@ -367,17 +387,24 @@ function nearest(f) {
   return line.shots.reduce((a, s) => Math.abs(f - s.frame) < Math.abs(f - a.frame) ? s : a).index;
 }
 function setAnchor() {
-  const hash = `#v=${page.id}&i=${current}`;
-  try { history.replaceState(null,"",hash); } catch { /* Some file:// viewers cannot update history. */ }
+  const hash = `#v=${page.id}&i=${current}` + ($("leftView").value === "control" ? "&compare=1" : "");
+  const url = new URL(location.href);
+  url.hash = hash;
+  try { history.replaceState(null,"",url.href); } catch { /* Some file:// viewers cannot update history. */ }
 }
 async function openPage(id, opts={}) {
   if (!pages.has(id)) return;
   pause();
   const token = ++request;
   page = pages.get(id);
-  line = packet = sample = pinned = null;
+  line = packet = sample = pinned = control = null;
   current = 0; selected = 0; assetQuery = "";
   if ($("leftView").value === "pinned") $("leftView").value = "original";
+  if (db.summary.comparison && (opts.compare || $("roomFilter").value === "baseline")) {
+    $("leftView").value = "control";
+    $("view").value = "gi";
+    setLayout("dual");
+  }
   if (!filteredRooms().includes(page)) {
     filter = ""; $("searchRoom").value = ""; $("roomFilter").value = "";
   }
@@ -401,8 +428,10 @@ async function openPage(id, opts={}) {
     $("frameJump").max = page.rawEnd;
     const scale = 100/Math.max(1, page.samples-1);
     $("markers").innerHTML = line.events.map(([i]) => `<i style="left:${scale*i}%"></i>`).join("") +
+      line.shots.filter(s => s.prior?.risk).map(s => `<i class="oldrisk" style="left:${scale*s.index}%;width:${Math.max(.2,scale)}%"></i>`).join("") +
       line.shots.filter(s => s.risk).map(s => `<i class="risk" style="left:${scale*s.index}%;width:${Math.max(.2,scale)}%"></i>`).join("");
-    const dest = opts.index ?? (opts.frame != null ? nearest(opts.frame) : page.default);
+    const def = $("roomFilter").value === "baseline" && page.prior ? page.prior.index : page.default;
+    const dest = opts.index ?? (opts.frame != null ? nearest(opts.frame) : def);
     if (!await seek(dest)) return;
     if (opts.asset) selectAsset(opts.asset);
     if (opts.issue !== undefined) inspectIssue(opts.issue,opts.occurrence);
@@ -426,6 +455,10 @@ function showFacts() {
     if (m.wet) labels.push("水体 " + pct(m.wet,count));
     if (m.skipped.length) labels.push("未投影光源 " + m.skipped.length);
     if (sample.risk) html += badge("P0") + `<span class="bad">暗部候选 ${pct(m.lost,m.useful)}</span>`;
+    if (sample.prior && $("leftView").value === "control") {
+      html += at("亮度均值", `${sample.prior.mean} → ${m.new}`);
+      if (sample.prior.risk) html += at("近黑占比", `${pct(sample.prior.lost,m.useful)} → ${pct(m.lost,m.useful)}`);
+    }
     if (t.flags || +t.zoom !== 1 || g.pad !== 0) labels.push("原生合成可能不对齐");
   }
   $("facts").innerHTML = html + labels.map(tag).join("");
@@ -441,14 +474,20 @@ async function seek(index) {
   const before = notes[pageKey(page)]?.before;
   if ($("leftView").value === "pinned" && i !== before?.index) $("leftView").value = "original";
   try {
-    const next = await getPacket(page.id,i);
+    const pair = $("leftView").value === "control" && page.chapter !== "UI";
+    const [next, previous] = await Promise.all([getPacket(page.id,i),
+      pair ? getPacket(page.id,i,db.summary.comparison.version) : null]);
     if (token !== request) return false;
     packet = next;
+    control = previous;
     sample = line.shots[i];
     $("frameNumber").textContent = `${i+1} / ${line.shots.length}`;
     $("frameJump").value = sample.frame;
     draw(); showFacts(); setAnchor(); detail();
-    for (let n=i+1;n<=Math.min(line.shots.length-1,i+2);n++) getPacket(page.id,n).catch(() => {});
+    for (let n=i+1;n<=Math.min(line.shots.length-1,i+2);n++) {
+      getPacket(page.id,n).catch(() => {});
+      if (pair) getPacket(page.id,n,db.summary.comparison.version).catch(() => {});
+    }
     return true;
   } catch (err) { if (token === request) fail(err); return false; }
 }
@@ -561,7 +600,10 @@ function selectMaterial(key, aid=0) {
       ${hit ? `命中 ${hit[0]} 个采样 · <button class="link" data-sample="${hit[3]}">最大面积 ${num(hit[2])} px ↗</button>` :
       `没有掩码证据 · <button class="link" data-sample="${nearest(drawn[0])}">最近采样 ↗</button>`}</p>`;
   }
-  if (h) html += `<p>HRT · ${esc(h.pattern)}　粗糙度 ${h.rough}　透射 ${m.transmission}　起伏 ${h.relief}　微结构 ${h.micro}　入射深度 ${h.depth} px</p>`;
+  if (h) html += `<p>HRT · ${esc(h.pattern)}　粗糙度 ${h.rough}　透射 ${m.transmission}　起伏 ${h.relief}　微结构 ${h.micro}　入射深度 ${m.skin} px</p>`;
+  if (m.optical) html += `<p>${opticalInfo(m.optical)}</p>`;
+  if (m.rear) html += `<p>背墙入射 · ${m.rear.diffuse.join(" / ")} · ${esc(m.rear.pattern)}</p>`;
+  if (m.plate) html += `<p>${plateInfo(m.plate)}</p>`;
   if (m.light) html += `<p>实验光源 · E ×${m.light.radiant}　Q ${m.light.power}　半径 ${m.light.radius} px　RGB ${m.light.color.join(" / ")}</p>`;
   if (issue >= 0 && page.issues.includes(issue)) html += `<button class="link" data-inspect="${issue}">查看待核验项 →</button> ${esc(db.issues[issue].action)}`;
   if (used.length) html += `<details ${used.length <= 8 ? "open" : ""}><summary>同材质涉及 ${used.length} 次访问</summary>
@@ -627,19 +669,28 @@ function assetList() {
 }
 function lights() {
   const d = packet.details, m = sample.metrics;
+  const applied = m.casts || [];
+  const via = {vertex:"实测锚点",follow:"跟随泡泡",inferred:"随行精灵推断",bloom:"灯具锚点"};
   const rows = d.lights.map(s => {
     const color = [0,8,16].map(k => (s.rgba >>> k)&255).join(",");
     const profile = db.registry.emitters[s.owner];
     const reason = m.skipped?.find(pair=>pair[0]===s.id);
-    const mode = s.kind === "bloom" ? "仅观测" : reason ? (reason[1] === "halo" ? "超出外沿" : "代理内遮挡") :
-       profile ? "实验参数" : "半径代理";
+    const q = applied.find(q=>q.id === s.id && (s.kind === "bloom") === (q.via === "bloom"));
+    const mode = q ? (profile ? via[q.via] : "半径代理") : s.kind === "bloom" ? "仅观测" :
+      reason ? (reason[1] === "halo" ? "超出外沿" : "代理内遮挡") : "状态关闭";
     return tr(`<i class="swatch" style="background:rgb(${color})"></i>${esc(s.owner)} #${s.id}`,
       esc(s.kind), `${s.x.toFixed(1)}, ${s.y.toFixed(1)}`,s.alpha.toFixed(2),`${s.start}–${s.end}`,mode);
   });
   const instances = d.instances.map(s=>tr(esc(s.kind)+" #"+s.id, `${s.x.toFixed(1)}, ${s.y.toFixed(1)}`,
     esc(s.anim||"—"),s.index ?? "—",s.sprites,s.collide ? "是" : "否",s.active ? "是" : "否"));
   const sources = Object.entries(page.lights).map(([k,span])=>`<button data-sample="${page.lightExample[k] ?? nearest(span[0])}">${esc(k)} · ${span[2]} 帧${page.lightExample[k] == null ? " · 仅记录":""}</button>`).join("");
-  return `<h3>本帧光源 · ${d.lights.length}</h3><p class="minor">坐标相对 320×180 视口，考虑 64 px 外沿。Bloom 不重复注光。点击上方「光源点」叠加位置。</p>
+  const projected = applied.map(q=>tr(esc(q.owner)+" #"+q.id+(q.variant ? " · "+esc(q.variant) : ""),
+      via[q.via],q.x.toFixed(1)+", "+q.y.toFixed(1),
+      q.rgb.map(v=>v.toFixed(2)).join(" / ")));
+  return `<h3>实际投光 · ${applied.length}</h3>
+    <p class="minor">坐标相对 320×180 视口，含 64 px 外沿。灯具仅借用 Bloom 锚点，不重复注光。紫框标出修正后的 Q 位置。</p>
+    ${projected.length ? table(["投光体","定位","应用位置","线性功率 RGB"],projected) : none("本采样无动态投光")}
+    <h3>原始光源记录 · ${d.lights.length}</h3>
     ${rows.length ? table(["来源","类型","位置","强度 α","半径 px","投光解释"],rows) : none("本采样无光源")}
     <details><summary>本段观测到的光源类别</summary><div class="pillbox">${sources}</div></details>
     <h3>本帧实例 · ${d.instances.length}</h3>
@@ -736,16 +787,38 @@ function indexLibrary() {
     item.text = [item.m.key,item.m.label,item.m.owner,...item.ids.map(k=>assetName(assets.get(k)))].join(" ").toLowerCase();
   }
 }
+function opticalInfo(o) {
+  const attributes = [o.label, "粗糙度 "+o.rough];
+  if (o.surface) attributes.push("微结构 "+o.surface);
+  if (o.ext) attributes.push("消光 "+o.ext);
+  if (o.rho) attributes.push("反照率 "+o.rho.join(" / "));
+  return esc(attributes.join("　"));
+}
+function plateInfo(o) {
+  return esc(o.label+"　透过率 "+o.pass+"　远景光增益 "+o.gain);
+}
+function texturePanel(m) {
+  const tex = db.textures?.[m.key];
+  if (!tex) return "";
+  const link = (file,title) => `<a class="texture" href="materials/${version}/${esc(file)}" download>
+    <img src="materials/${version}/${esc(file)}" width="96" height="96" alt="${esc(m.key)} ${title}">${title} ↓</a>`;
+  return `<div class="textures">${link(tex.hrt,"RGB · HRT")}${link(tex.normal,"微法线")}
+    <p>32 × 32，周期采样。HRT 的红、绿、蓝通道分别存储微高度、粗糙度和透射。<br>点击下载数值图；游戏层轮廓、积雪分区与动态载体偏移在运行时处理。</p></div>`;
+}
 function libraryDetail(item, used) {
   const m = item.m, h = m.hrt;
   const params = [];
-  if (h) params.push(`HRT：${esc(h.pattern)} · 粗糙度 ${h.rough} · 透射 ${m.transmission} · 起伏 ${h.relief} · 微结构 ${h.micro} · 入射深度 ${h.depth} px`);
+  if (h) params.push(`HRT：${esc(h.pattern)} · 粗糙度 ${h.rough} · 透射 ${m.transmission} · 起伏 ${h.relief} · 微结构 ${h.micro} · 入射深度 ${m.skin} px`);
+  if (m.optical) params.push(opticalInfo(m.optical));
+  if (m.plate) params.push(plateInfo(m.plate));
+  if (m.rear) params.push("背墙入射 RGB：" + m.rear.diffuse.join(" / ") + " · " + esc(m.rear.pattern));
   if (m.rho) params.push("界面反射率 ρ ：" + m.rho.join(" / ") + (h ? "" : "（代理）"));
   if (m.light) params.push(`发光：E ×${m.light.radiant} · Q ${m.light.power} · 半径 ${m.light.radius} px · RGB ${m.light.color.join(" / ")}`);
   if (m.action) params.push(esc(db.issues.find(i=>i.material===m.key)?.action || m.action));
   const controls = used.map(h=>`<button data-material-page="${h.id}" data-mid="${m.id}">${esc(pageNames.get(h.id))}</button>`).join("");
   const paths = item.ids.map(id=>`<li><code>${esc(assetName(assets.get(id)))}</code></li>`).join("");
   return `<article><h3>${swatch(m)}${esc(m.key)} · ${esc(m.label)}</h3>
+      ${texturePanel(m)}
       ${params.map(x=>`<p>${x}</p>`).join("")}
       ${paths?`<details ${item.ids.length<6?"open":""}><summary>图集或目标绑定 · ${item.ids.length}</summary><ol class="trackRows">${paths}</ol></details>`:""}
       <p>涉及的访问 · ${used.length}</p><div class="pillbox">${controls}</div></article>`;
@@ -807,6 +880,20 @@ function drawIssues() {
   $("issueCount").textContent = rows.length + " 项";
   $("issueList").innerHTML = rows.join("") || none("没有匹配问题");
 }
+function compareSummary(c, all) {
+  if (!c) return "";
+  const links = db.pages.filter(p=>p.prior?.before || p.riskSamples).map(p=>
+    `<button data-ab="${p.id}">${esc(pageNames.get(p.id))} · ${p.prior.before} → ${p.prior.after}</button>`);
+  return `<article><div class="between"><h2>同帧复查 · 暗部候选</h2>
+    <a href="comparison.csv" download>下载对照数据 ↗</a></div>
+    <p><code>${c.version.slice(0,8)}</code> → <code>${version.slice(0,8)}</code>
+    · ${c.affected} → ${all.riskVisits} 次访问 · ${c.before} → ${c.after} 个采样。
+    ${c.useful ? `旧版候选的同一批有效像素中，近黑比例 ${pct(c.lostBefore,c.useful)} → ${pct(c.lostAfter,c.useful)}。` : ""}
+    <br>点击房间并排复查。左侧为基线，右侧为当前 GI，按 B 切回原画。</p>
+    <div class="pillbox">${links.join("")}</div>
+    <p class="minor">稳定相邻采样：${num(c.stablePairs)} 对。亮度变化与原版的绝对差 P95：
+    ${c.stepErrorP95.join(" → ")}（0–255）。只用于筛查，不等于通过动态验收。</p></article>`;
+}
 function coverage() {
   const {all,areas,uiSamples,registryStates} = db.summary;
   const pin = db.pin;
@@ -835,17 +922,25 @@ function coverage() {
     ${card("瓦片 HRT 实验覆盖",pct(all.tileArea-all.missingArea,all.tileArea),(all.tiles-all.missing.length)+" / "+all.tiles+" 族 · 按掩码像素加权")}
     ${card("有暗部候选的访问",all.riskVisits,all.riskSamples+" 个采样 · 需人工复核")}
     </div>
+    ${compareSummary(db.summary.comparison,all)}
     <h2>章节与素材缺口</h2><p>条形按分层采样命中的瓦片像素累计，不含未归属像素、贴花和 UI。覆盖意味着已有实验参数，不等于最终验收。</p>
     ${table(["章节","房间 / 访问","样本","瓦片 HRT","比例","待补 HRT","代理灯 / 全部","暗部候选","水域入镜"],areaRows)}
-    <article><h2>先看这 ${all.missing.length} 套瓦片</h2>
+    ${tiles.length ? `<article><h2>先看这 ${all.missing.length} 套瓦片</h2>
     <p>左列像素按实际图集绘制掩码累计，右列是场景格网面积。活动物体可以在固定格网中没有记录。优先复用同族参数，其次补高度、粗糙度和透射。</p>
-    ${table(["材质键","涉及访问","精灵掩码 px","场景格网 px","最大单次命中"],tiles)}</article>
+    ${table(["材质键","涉及访问","精灵掩码 px","场景格网 px","最大单次命中"],tiles)}</article>` :
+      `<article><h2>瓦片均有 HRT 参数</h2>
+      <p>本次路线上有 ${all.procedural.tile || 0} 套新瓦片、${all.procedural.decal || 0} 组贴花和
+      ${all.procedural.backdrop || 0} 组远景使用程序材质，均待人工核验。</p>
+      <div class="flex"><button data-show-tiles="1">查看新增瓦片</button>
+      <a href="materials/${version}/index.json" download>下载材质索引 ↓</a></div></article>`}
     <article><h2>采集和渲染口径</h2>
     <p>关卡 ${num(all.updates)} 条记录与配对跑逐项一致。仅在对照跑重放原版升空抖动。TAS 游标 ${num(pin.cursor)}，实际输入步 ${num(pin.steps)}，差异来自 2A 的 SaveAndQuitReenter。每个访问都有实采动态样本，不是全帧成片。</p>
     <p>三层共提交 ${num(all.paths)} 个不同 Atlas 路径，${num(all.seenPaths)} 个在逐层掩码中命中。共 ${all.types} 类实体、${all.states} 种实体/动画组合；另有 ${registryStates.target} 类动态渲染目标，没有伪装成普通精灵。</p>
     <p>累计 ${num(all.intervals)} 个连续观测区间，其中 ${num(all.unsampled)} 个没有采到图像，已在「状态变化」中标记。按不同实体 / 动画组合计，有 ${all.sampledStates} 种至少采到一次。移除了 ${num(all.emptyStamps)} 个落到游戏层全透明像素的边缘标签。</p>
-    <p>${all.riskSamples} 个暗部风险采样中，有 ${all.closedRisk} 个视口内的几何天空开口为零。仍可能有画外入射，需继续核对开口代理、灯光参数和特殊合成。</p>
-    <p>真实 VertexLight 的 ${all.vertex} 种载体中 ${all.vertexFallback} 种暂用半径代理；${all.bloomOnly} 类只有 Bloom。${all.skipped.solid || 0} 次光源采样被碰撞代理完整挡住，${all.skipped.halo || 0} 次落在 64 px 外沿之外。${all.wetVisits} 次访问有水体入镜，${all.fluxSamples} 个样本有非零折射通量。</p>
+    ${all.riskSamples ? `<p>${all.riskSamples} 个暗部风险采样中，有 ${all.closedRisk} 个视口内的几何天空开口为零。仍可能有画外入射，需继续核对开口代理、灯光参数和特殊合成。</p>` : ""}
+    <p>真实 VertexLight 的 ${all.vertex} 种载体中 ${all.lightRoles} 种使用新增材质族初值，${all.vertexFallback} 种暂用半径代理；
+      ${all.bloomOnly} 类只有 Bloom，其中 ${all.bloomFixtures} 类仅借用定位。${all.skipped.solid || 0} 次光源采样被碰撞代理完整挡住，
+      ${all.skipped.halo || 0} 次落在 64 px 外沿之外。${all.wetVisits} 次访问有水体入镜，${all.fluxSamples} 个样本有非零折射通量。</p>
     <p>暗部候选：剔除换房、过场、暂停、擦除、死亡与缩放。连续至少 3 个采样中，各有 ≥7,000 个原画和底图均可读的像素，≥55% 在 GI 里降到 6/255 以下，且全帧均值不到原画的一半。不等于已确认缺陷。</p>
     <p>原始素材仅留在本机。独立的背景层、贴花组、动态灯光问题与材质键是不同的工作项，不能按总数估算要生成的图片。</p></article>
     <div class="downloads">${Object.entries(urls).map(([file,name])=>`<a href="${file}" download>${name} ↓</a>`).join("")}</div>`;
@@ -867,6 +962,14 @@ function handleClick(e) {
   if (!el) return;
   const d = el.dataset;
   if ("tab" in d) selectTab(d.tab);
+  else if ("ab" in d) {
+    const p = pages.get(+d.ab);
+    openPage(p.id, {index:p.prior.before ? p.prior.index : p.darkRanges[0].example, compare:true});
+  }
+  else if ("showTiles" in d) {
+    $("matKind").value = "tile"; $("matStatus").value = "procedural";
+    $("matSearch").value = ""; $("matArea").value = ""; selectTab("library");
+  }
   else if ("page" in d) openPage(+d.page);
   else if ("chapter" in d) { filter = d.chapter; renderRooms(); }
   else if ("mode" in d) setLayout(d.mode);
@@ -914,6 +1017,10 @@ function keyboard(e) {
   const commands = {
     " ":togglePlay, "ArrowLeft":()=>jump(current-1), "ArrowRight":()=>jump(current+1),
     "[":()=>movePage(-1), "]":()=>movePage(1), Escape:clearSelection,
+    b:()=>{ if (db.summary.comparison && page.chapter !== "UI") {
+      $("leftView").value = $("leftView").value === "control" ? "original" : "control";
+      $("leftView").onchange();
+    }},
     c:()=>setLayout({dual:"split",split:"single",single:"dual"}[layout]),
     z:()=>$("expand").click(), l:()=>$("toggleLight").click()
   };
@@ -924,6 +1031,7 @@ function fromHash() {
   const id = params.has("v") ? Number(params.get("v")) : -1;
   const first = db.pages.find(p=>p.chapter==="1A") || db.pages[0];
   openPage(pages.has(id)?id:first.id, {
+    compare:params.get("compare")==="1",
     index:params.has("i") && Number.isInteger(+params.get("i")) ? +params.get("i") : undefined,
     frame:params.has("f") ? +params.get("f") : undefined
   });
@@ -947,7 +1055,12 @@ function bind() {
     const on = $("room").classList.toggle("expanded"); $("expand").textContent = on ? "还原" : "放大";
   };
   $("view").onchange = draw;
-  $("leftView").onchange = ()=> $("leftView").value === "pinned" ? previousGI() : draw();
+  $("leftView").onchange = ()=> {
+    pause();
+    if ($("leftView").value === "pinned") return previousGI();
+    if (layout === "single") setLayout("dual");
+    seek(current);
+  };
   $("b").onpointermove = e => {
     if (layout === "split" && (e.buttons&1)) {
       const rect = $("b").getBoundingClientRect();
@@ -1003,6 +1116,10 @@ function reviewCatalog(data) {
     `<button data-chapter="${k}" title="${esc(db.areas[k]||"全部章节")}">${k||"全部"}</button>`).join("");
   $("view").innerHTML = Object.entries(views).map(([k,v])=>option(k,v[0])).join("");
   $("leftView").innerHTML = options({original:"原版画面",unlit:"未打光底图",gi:"Vulkan GI",pinned:"修复前留档"});
+  if (db.summary.comparison) {
+    $("leftView").insertAdjacentHTML("beforeend",option("control","基线 GI · B"));
+    $("roomFilter").querySelector('[value="baseline"]').hidden = false;
+  }
   $("kind").innerHTML = option("","全部类型") + options(db.kinds);
   $("area").innerHTML = option("","全部章节") + Object.keys(db.summary.areas).map(k=>option(k,k+" "+db.areas[k])).join("");
   $("matArea").innerHTML = $("area").innerHTML + option("UI","幕间");
